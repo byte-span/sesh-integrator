@@ -1,8 +1,10 @@
 import { runValidation } from "../src/process.js";
 import * as fs from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { tryFileLock, releaseFileLock, withCleanup } from "../src/file-lock.js";
@@ -55,7 +57,7 @@ it("excludes legacy directory acquisition in both directions without removing ol
 it("serializes independent processes and never admits two owners", async () => {
   const root = await fixture();
   const script = `
-    import {tryFileLock, releaseFileLock} from ${JSON.stringify(resolve("dist/file-lock.js"))};
+    import {tryFileLock, releaseFileLock} from ${JSON.stringify(pathToFileURL(resolve("dist/file-lock.js")).href)};
     import {open, unlink} from 'node:fs/promises';
     for(let i=0;i<12;i++) {
       let lock;
@@ -121,7 +123,7 @@ it("preserves interrupted empty owner records instead of stealing them", async (
 
 it("retains an interrupted process's lock for inspection", async () => {
   const path = join(await fixture(), "lock");
-  const script = `import {tryFileLock} from ${JSON.stringify(resolve("dist/file-lock.js"))}; await tryFileLock(${JSON.stringify(path)}); process.exit(0);`;
+  const script = `import {tryFileLock} from ${JSON.stringify(pathToFileURL(resolve("dist/file-lock.js")).href)}; await tryFileLock(${JSON.stringify(path)}); process.exit(0);`;
   await new Promise<void>((accept, reject) => {
     const child = spawn(process.execPath, [
       "--input-type=module",
@@ -263,6 +265,29 @@ it("recognizes legacy repository owner records and refuses busy legacy locks", a
   expect(await readLockMetadata(path)).toEqual(owner);
 });
 
+it("takes a lock whose owner released it and exited after its record was read", async () => {
+  await fixture();
+  const path = join(runtimePaths().locks, "repo.lock");
+  const owner = {
+    pid: 2_000_000_000,
+    hostname: hostname(),
+    sessionId: "finished",
+    acquiredAt: "then",
+    startedAt: "then",
+  };
+  await fs.writeFile(path, JSON.stringify(owner));
+  // The owner releases its lock and exits just as the waiter checks it.
+  const kill = process.kill.bind(process);
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== owner.pid) return kill(pid, signal);
+    rmSync(path, { force: true });
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  });
+  const lock = await acquireRepoLock("repo", "next", 5, "/not-used");
+  expect((await readLockMetadata(path))?.sessionId).toBe("next");
+  await releaseRepoLock(lock);
+});
+
 it("preserves malformed metadata and does not treat it as a dead owner", async () => {
   await fixture();
   const path = join(runtimePaths().locks, "repo.lock");
@@ -316,7 +341,7 @@ it("does not retry validation when releasing its resource fails, and keeps both 
   const attempts = join(root, "attempts");
   const original = fs.rm;
   vi.spyOn(fs, "rm").mockImplementation(async (path, options) => {
-    if (String(path).includes("/holders/"))
+    if (String(path).includes(`${sep}holders${sep}`))
       throw new Error("lease cleanup denied");
     return original(path, options);
   });

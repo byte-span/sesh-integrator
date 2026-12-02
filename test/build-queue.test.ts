@@ -2,7 +2,13 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import {
+  connect,
+  createServer,
+  Server,
+  type AddressInfo,
+  type Socket,
+} from "node:net";
 import { availableParallelism, hostname, totalmem } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -422,36 +428,46 @@ it("refuses recovery of live, foreign and malformed ownership", async () => {
   await expect(queueEntries()).rejects.toThrow("Unreadable");
   expect(await readFile(file, "utf8")).toBe("broken");
 });
-it("cancels a waiter without starting its command", async () => {
-  await config(1);
-  const lease = await acquireBuildSlot(
-    queueRoot(),
-    "holder",
-    "test",
-    new AbortController().signal,
-  );
-  const events = join(queueRoot(), "events");
-  const run = launch(
-    `import {runQueued} from ${JSON.stringify(queuedModule)};const c=${JSON.stringify(command("cancelled", events))};await runQueued(c[0],c.slice(1),${JSON.stringify(queueRoot())},'waiting');`,
-  );
-  await until(() => run.output().includes("Build queue waiting"));
-  run.child.kill("SIGTERM");
-  expect((await run.done).code).not.toBe(0);
-  expect((await queueEntries()).length).toBe(1);
-  await expect(readFile(events)).rejects.toThrow();
-  await releaseBuildSlot(lease);
-});
-it("cancels a running workload without recording success and frees its slot", async () => {
-  const run = launch(
-    `import {runQueued} from ${JSON.stringify(queuedModule)};await runQueued(process.execPath,['-e','console.log("WORK_READY");setTimeout(()=>{},20000)'],${JSON.stringify(queueRoot())},'running');`,
-  );
-  await until(() => run.output().includes("WORK_READY"));
-  run.child.kill("SIGTERM");
-  const result = await run.done;
-  expect(result.code).not.toBe(0);
-  expect(result.output).toContain("cancelled");
-  expect(await queueEntries()).toEqual([]);
-});
+// Windows cannot deliver SIGTERM to another process: kill() terminates it
+// without running its handlers, so graceful cancellation exists only on POSIX.
+it.skipIf(process.platform === "win32")(
+  "cancels a waiter without starting its command",
+  async () => {
+    await config(1);
+    const lease = await acquireBuildSlot(
+      queueRoot(),
+      "holder",
+      "test",
+      new AbortController().signal,
+    );
+    const events = join(queueRoot(), "events");
+    const run = launch(
+      `import {runQueued} from ${JSON.stringify(queuedModule)};const c=${JSON.stringify(command("cancelled", events))};await runQueued(c[0],c.slice(1),${JSON.stringify(queueRoot())},'waiting');`,
+    );
+    await until(() => run.output().includes("Build queue waiting"));
+    run.child.kill("SIGTERM");
+    expect((await run.done).code).not.toBe(0);
+    expect((await queueEntries()).length).toBe(1);
+    await expect(readFile(events)).rejects.toThrow();
+    await releaseBuildSlot(lease);
+  },
+);
+// Windows cannot deliver SIGTERM to another process: kill() terminates it
+// without running its handlers, so graceful cancellation exists only on POSIX.
+it.skipIf(process.platform === "win32")(
+  "cancels a running workload without recording success and frees its slot",
+  async () => {
+    const run = launch(
+      `import {runQueued} from ${JSON.stringify(queuedModule)};await runQueued(process.execPath,['-e','console.log("WORK_READY");setTimeout(()=>{},20000)'],${JSON.stringify(queueRoot())},'running');`,
+    );
+    await until(() => run.output().includes("WORK_READY"));
+    run.child.kill("SIGTERM");
+    const result = await run.done;
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("cancelled");
+    expect(await queueEntries()).toEqual([]);
+  },
+);
 it("retains a slot after abrupt owner death and allows inspected recovery", async () => {
   const run = launch(
     `import {acquireBuildSlot} from ${JSON.stringify(queueModule)};await acquireBuildSlot(${JSON.stringify(queueRoot())},'crash','test',new AbortController().signal);console.log('OWNED');setTimeout(()=>{},20000);`,
@@ -465,37 +481,42 @@ it("retains a slot after abrupt owner death and allows inspected recovery", asyn
   expect(await queueEntries()).toEqual([]);
 });
 
-it("retains ownership while an orphaned real workload finishes after owner death", async () => {
-  await config(1, 1);
-  const events = join(queueRoot(), "orphan-events");
-  const cmd = command("orphan", events, 1800);
-  const run = launch(
-    `import {runQueued} from ${JSON.stringify(queuedModule)};const c=${JSON.stringify(cmd)};await runQueued(c[0],c.slice(1),${JSON.stringify(queueRoot())},'orphan');`,
-  );
-  await until(async () => {
-    try {
-      return (await readFile(events, "utf8")).includes('"kind":"start"');
-    } catch {
-      return false;
-    }
-  });
-  run.child.kill("SIGKILL");
-  await run.done;
-  await expect(
-    acquireBuildSlot(
-      queueRoot(),
-      "blocked",
-      "test",
-      new AbortController().signal,
-    ),
-  ).rejects.toThrow("Build queue blocked");
-  await until(async () =>
-    (await readFile(events, "utf8")).includes('"kind":"end"'),
-  );
-  const [entry] = await queueEntries();
-  expect(entry?.state).toBe("running");
-  await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
-});
+// On Windows, Node puts children in a job object that ends them with their
+// parent, so a workload cannot outlive its owner there.
+it.skipIf(process.platform === "win32")(
+  "retains ownership while an orphaned real workload finishes after owner death",
+  async () => {
+    await config(1, 1);
+    const events = join(queueRoot(), "orphan-events");
+    const cmd = command("orphan", events, 1800);
+    const run = launch(
+      `import {runQueued} from ${JSON.stringify(queuedModule)};const c=${JSON.stringify(cmd)};await runQueued(c[0],c.slice(1),${JSON.stringify(queueRoot())},'orphan');`,
+    );
+    await until(async () => {
+      try {
+        return (await readFile(events, "utf8")).includes('"kind":"start"');
+      } catch {
+        return false;
+      }
+    });
+    run.child.kill("SIGKILL");
+    await run.done;
+    await expect(
+      acquireBuildSlot(
+        queueRoot(),
+        "blocked",
+        "test",
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Build queue blocked");
+    await until(async () =>
+      (await readFile(events, "utf8")).includes('"kind":"end"'),
+    );
+    const [entry] = await queueEntries();
+    expect(entry?.state).toBe("running");
+    await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
+  },
+);
 it("applies decreased capacity without interrupting admitted work", async () => {
   await config(2);
   const a = await acquireBuildSlot(
@@ -537,31 +558,36 @@ it("records success only after actual queued execution", async () => {
   expect(commands).toEqual([cmd]);
 });
 
-it("cancels parallel resource waiters without launching them or retrying", async () => {
-  const events = join(queueRoot(), "resource-events");
-  const a = {
-    command: command("a", events, 20000),
-    resources: { exclusive: ["fixture"] },
-    failure: { classification: "transient", maxAttempts: 3 },
-  };
-  const b = { ...a, command: command("b", events, 20000) };
-  const run = launch(
-    `import {runValidation} from ${JSON.stringify(processModule)};await runValidation([{parallel:${JSON.stringify([a, b])}}],${JSON.stringify(queueRoot())});`,
-    { SESH_INTEGRATOR_HOME: join(queueRoot(), "runtime") },
-  );
-  await until(async () => {
-    try {
-      return (await readFile(events, "utf8")).includes('"kind":"start"');
-    } catch {
-      return false;
-    }
-  });
-  run.child.kill("SIGTERM");
-  const result = await run.done;
-  expect(result.code).not.toBe(0);
-  expect((await readFile(events, "utf8")).trim().split("\n")).toHaveLength(1);
-  expect(await queueEntries()).toEqual([]);
-});
+// Windows cannot deliver SIGTERM to another process: kill() terminates it
+// without running its handlers, so graceful cancellation exists only on POSIX.
+it.skipIf(process.platform === "win32")(
+  "cancels parallel resource waiters without launching them or retrying",
+  async () => {
+    const events = join(queueRoot(), "resource-events");
+    const a = {
+      command: command("a", events, 20000),
+      resources: { exclusive: ["fixture"] },
+      failure: { classification: "transient", maxAttempts: 3 },
+    };
+    const b = { ...a, command: command("b", events, 20000) };
+    const run = launch(
+      `import {runValidation} from ${JSON.stringify(processModule)};await runValidation([{parallel:${JSON.stringify([a, b])}}],${JSON.stringify(queueRoot())});`,
+      { SESH_INTEGRATOR_HOME: join(queueRoot(), "runtime") },
+    );
+    await until(async () => {
+      try {
+        return (await readFile(events, "utf8")).includes('"kind":"start"');
+      } catch {
+        return false;
+      }
+    });
+    run.child.kill("SIGTERM");
+    const result = await run.done;
+    expect(result.code).not.toBe(0);
+    expect((await readFile(events, "utf8")).trim().split("\n")).toHaveLength(1);
+    expect(await queueEntries()).toEqual([]);
+  },
+);
 function canListen(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const server = createServer();
@@ -598,7 +624,9 @@ it.each(["established", "TIME_WAIT"])(
       // Only OS-assigned client ports collide (Node binds explicit ones with
       // SO_REUSEADDR), so find a queue whose legacy port the OS just used.
       let occupied = 0;
-      for (let attempt = 0; attempt < 20 && !occupied; attempt++) {
+      // Windows hands out client ports from 49152 up to 65535; a run may
+      // begin near the top of that range, above the legacy ports.
+      for (let attempt = 0; attempt < 1000 && !occupied; attempt++) {
         const client = connect(
           (peer.address() as AddressInfo).port,
           "127.0.0.1",
@@ -689,6 +717,37 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+it("moves the admission mutex past ports the system excludes", async () => {
+  // Windows refuses listeners in excluded port ranges with EACCES.
+  const root = await realpath(queueRoot());
+  const { port, legacyPort } = admissionPorts(root);
+  const next = 10000 + ((port - 10000 + 1) % 5000);
+  const excluded = new Set([port, next, legacyPort]);
+  const listen = Server.prototype.listen;
+  vi.spyOn(Server.prototype, "listen").mockImplementation(function (
+    this: Server,
+    ...args: unknown[]
+  ) {
+    const options = args[0] as { port?: number } | undefined;
+    if (typeof options === "object" && excluded.has(options?.port ?? -1)) {
+      process.nextTick(() =>
+        this.emit(
+          "error",
+          Object.assign(new Error("listen EACCES"), { code: "EACCES" }),
+        ),
+      );
+      return this;
+    }
+    return (listen as (...a: unknown[]) => Server).apply(this, args);
+  });
+  await gate(root, async () => {
+    // Every participant takes the same next usable port, so it still excludes.
+    await expect(
+      gate(root, async () => undefined, undefined, 200),
+    ).rejects.toThrow("admission mutex busy");
+  });
+  await gate(root, async () => undefined);
+});
 it("excludes older coordinators' legacy mutex while admitting", async () => {
   const { port, legacyPort } = admissionPorts(await realpath(queueRoot()));
   await gate(queueRoot(), async () => {

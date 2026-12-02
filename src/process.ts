@@ -8,6 +8,7 @@ import {
 import { ExecutionOperationError, spawnFailure } from "./execution-error.js";
 import { withCleanup, LockCleanupError } from "./file-lock.js";
 import { spawn } from "node:child_process";
+import { spawnTarget } from "./executable.js";
 import { createHash } from "node:crypto";
 import { recordSubprocess } from "./performance.js";
 import {
@@ -62,9 +63,16 @@ export async function run(
     };
     let child;
     try {
-      child = spawn(command, args, {
+      const env = options.env ?? process.env;
+      const target = spawnTarget(command, args, { env, cwd });
+      child = spawn(target.command, target.args, {
         cwd,
-        env: options.env ?? process.env,
+        env,
+        // No console window flashes when a GUI harness runs seshx on Windows.
+        windowsHide: true,
+        ...(target.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
         stdio: [
           options.input === undefined ? "ignore" : "pipe",
           "pipe",
@@ -83,7 +91,14 @@ export async function run(
     const timeout = options.timeoutMs
       ? setTimeout(() => {
           stderr += `Process timed out after ${options.timeoutMs}ms\n`;
-          child.kill("SIGTERM");
+          // On Windows, a .cmd program's cmd.exe dies alone and its child
+          // keeps the output pipes open, so stop the whole tree there.
+          if (process.platform === "win32" && child.pid !== undefined)
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            }).once("error", () => child.kill());
+          else child.kill("SIGTERM");
         }, options.timeoutMs)
       : undefined;
     child.stdout!.on("data", (chunk: Buffer) => {

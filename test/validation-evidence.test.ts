@@ -33,6 +33,7 @@ import {
   resolveTestWorkers,
   testWorkersVariable,
 } from "../src/worker-budget.js";
+import { posixMode } from "./fake-program.js";
 
 const roots: string[] = [];
 const cli = join(process.cwd(), "dist", "cli.js");
@@ -124,6 +125,8 @@ describe("vitest worker bound", () => {
     const config = (await import("../vitest.config.js")).default as unknown as (
       env: unknown,
     ) => Promise<{ test: { maxWorkers: number; setupFiles: string[] } }>;
+    // CI may set an override for the whole run; derive without it here.
+    vi.stubEnv(testWorkersVariable, "");
     const derived = await config({ command: "serve", mode: "test" });
     expect(derived.test.maxWorkers).toBe(
       boundedWorkers(availableParallelism(), 2),
@@ -133,6 +136,7 @@ describe("vitest worker bound", () => {
       "./test/git-config-isolation.ts",
       "./test/queue-isolation.ts",
       "./test/skill-isolation.ts",
+      "./test/test-watchdog.ts",
     ]);
     vi.stubEnv(testWorkersVariable, "3");
     expect(
@@ -274,7 +278,7 @@ describe("failure output evidence", () => {
     const log = await readFile(record.logPath!, "utf8");
     expect(log).toContain("progress line 0\n");
     expect(log).toContain("exit code: 3");
-    expect((await stat(record.logPath!)).mode & 0o777).toBe(0o600);
+    expect(await posixMode(record.logPath!, 0o600)).toBe(0o600);
     for (const text of [JSON.stringify(record), log]) {
       expect(text).not.toContain(fakeSecret);
       expect(text).not.toContain(fakeGithubToken);

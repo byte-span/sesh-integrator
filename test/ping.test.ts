@@ -1,7 +1,8 @@
-import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
+import { writeNodeProgram } from "./fake-program.js";
 // @ts-expect-error JavaScript command runner is exercised directly.
 import {
   selection,
@@ -17,8 +18,7 @@ const roots: string[] = [];
 async function fixture(body: string) {
   const root = await mkdtemp(join(tmpdir(), "ping-test-"));
   roots.push(root);
-  const command = join(root, "fake");
-  await writeFile(command, `#!${process.execPath}\n${body}`, { mode: 0o755 });
+  const command = await writeNodeProgram(join(root, "fake"), body);
   return { root, command };
 }
 afterEach(async () => {

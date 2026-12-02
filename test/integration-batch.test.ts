@@ -44,7 +44,13 @@ const cli =
 // (for example an installed release's dist/cli.js) instead of the test switch.
 const legacyCli = process.env.SESH_INTEGRATOR_TEST_LEGACY_CLI;
 const temporaryRoots: string[] = [];
-const TIMEOUT = 120_000;
+// Windows starts the CLI's Git processes about four times slower, and
+// hosted runners vary about twofold.
+const windows = process.platform === "win32";
+const TIMEOUT = windows ? 300_000 : 120_000;
+// The blocker holds the repository lock until the test releases it, at most
+// this long; waiters must have started waiting before it gives up.
+const BLOCKER_HOLD_MS = windows ? 240_000 : 60_000;
 
 afterEach(async () => {
   await Promise.all(
@@ -493,15 +499,32 @@ async function startWaiting(
       legacy ? { PARALLEL_INTEGRATOR_TEST_LEGACY_INTEGRATE: "1" } : {},
       executable,
     );
-    await waitFor(async () => {
-      const session = (await sessions(fixture)).find(
-        (item) => item.worktreePath === worktree,
+    // An integration that ends before it waits can never be observed
+    // waiting: report how it ended instead of waiting out the deadline.
+    let ended: CliResult | undefined;
+    void result.then((value) => (ended = value));
+    let last: unknown;
+    try {
+      await waitFor(async () => {
+        if (ended)
+          throw new Error(
+            `${name} integrate exited ${ended.code} before waiting for the repository lock:\n${ended.stdout}\n${ended.stderr}`,
+          );
+        const session = (await sessions(fixture)).find(
+          (item) => item.worktreePath === worktree,
+        );
+        last = session;
+        return (
+          session?.waitingForLock === true &&
+          (legacy ? session.status === "ready" : !!session.integrationWait)
+        );
+      }, `${name} to wait for the repository lock`);
+    } catch (error) {
+      throw new Error(
+        `${(error as Error).message}\nLast session record: ${JSON.stringify(last)}`,
+        { cause: error },
       );
-      return (
-        session?.waitingForLock === true &&
-        (legacy ? session.status === "ready" : !!session.integrationWait)
-      );
-    }, `${name} to wait for the repository lock`);
+    }
     started.push({ worktree, result });
   }
   return started;
@@ -544,7 +567,7 @@ const passed = !files.includes("bad.txt") || fs.existsSync(allowBad);
 if (files.includes("blocker.txt") && !fs.existsSync(release)) {
   fs.writeFileSync(gate, "started\\n");
   const started = Date.now();
-  while (!fs.existsSync(release) && Date.now() - started < 60000)
+  while (!fs.existsSync(release) && Date.now() - started < ${BLOCKER_HOLD_MS})
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
 fs.appendFileSync(log, JSON.stringify({ tree, files, passed }) + "\\n");
@@ -555,7 +578,7 @@ process.exit(passed ? 0 : 3);
 `,
   );
   await updateConfig(fixture, (config) => {
-    config.lockWaitSeconds = 90;
+    config.lockWaitSeconds = windows ? 300 : 90;
     config.repositories[0].integrationValidationCommands = [
       [
         process.execPath,
@@ -707,7 +730,8 @@ async function exists(path: string): Promise<boolean> {
 async function waitFor(
   condition: () => Promise<boolean>,
   description: string,
-  timeoutMs = 30_000,
+  // Windows starts the CLI's processes about four times slower.
+  timeoutMs = windows ? 120_000 : 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await condition())) {

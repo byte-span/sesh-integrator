@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { posixMode } from "./fake-program.js";
 
 const roots: string[] = [];
 const block =
@@ -95,7 +96,7 @@ it("previews without writing, then cleans all registered repos with backups and 
   expect(await readFile(join(mixedRepo, "AGENTS.md"), "utf8")).toBe(
     prefix + suffix,
   );
-  expect((await stat(join(mixedRepo, "AGENTS.md"))).mode & 0o777).toBe(0o640);
+  expect(await posixMode(join(mixedRepo, "AGENTS.md"), 0o640)).toBe(0o640);
   expect(await readFile(join(f.repos[1]!, "AGENTS.md"), "utf8")).toBe(custom);
   expect(await readdir(f.repos[0]!)).toEqual([".git"]);
   await expect(stat(join(f.repos[3]!, "AGENTS.md"))).rejects.toMatchObject({

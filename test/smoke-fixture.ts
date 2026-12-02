@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import type { Config, Session } from "../src/types.js";
+import { spawnTarget } from "../src/executable.js";
 
 // Deliberately do not inherit provider credentials, Git configuration or runtime homes.
 export async function smokeFixture(
@@ -34,6 +35,20 @@ export async function smokeFixture(
         }
       : {}),
     HOME: liveHome ?? home,
+    // Windows programs need these system variables, and Windows reads the
+    // home folder from USERPROFILE rather than HOME.
+    ...(process.platform === "win32"
+      ? {
+          SystemRoot: process.env.SystemRoot,
+          ComSpec: process.env.ComSpec,
+          PATHEXT: process.env.PATHEXT,
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+          USERPROFILE: liveHome ?? home,
+          APPDATA: join(liveHome ?? home, "AppData", "Roaming"),
+          LOCALAPPDATA: join(liveHome ?? home, "AppData", "Local"),
+        }
+      : {}),
     XDG_CONFIG_HOME: join(liveHome ?? home, ".config"),
     CODEX_HOME: join(liveHome ?? home, ".codex"),
     SESH_INTEGRATOR_HOME: runtime,
@@ -59,22 +74,33 @@ export async function smokeFixture(
   ) {
     return await new Promise<{ code: number; stdout: string; stderr: string }>(
       (resolve, reject) => {
-        const child = spawn(command, args, {
+        const windows = process.platform === "win32";
+        // npm, and an installed seshx, are .cmd programs on Windows.
+        const target = spawnTarget(command, args, { cwd, env });
+        const child = spawn(target.command, target.args, {
           cwd,
           env,
-          detached: true,
+          windowsVerbatimArguments: target.windowsVerbatimArguments === true,
+          // A POSIX process group lets the timeout stop the whole tree.
+          detached: !windows,
+          windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "",
           stderr = "";
         const timer = setTimeout(() => {
-          if (child.pid) {
+          if (!child.pid) return;
+          if (windows)
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            }).once("error", () => child.kill());
+          else
             try {
               process.kill(-child.pid, "SIGKILL");
             } catch {
               /* already exited */
             }
-          }
         }, timeout);
         child.stdout.on("data", (part) => {
           stdout += part;
@@ -99,7 +125,10 @@ export async function smokeFixture(
     return result.stdout.trim();
   }
   async function run(cwd: string, args: string[], expected = 0) {
-    const result = await command(process.execPath, [cli, ...args], cwd);
+    // An installed Windows command is a .cmd launcher, not a script for Node.
+    const result = /\.cmd$/i.test(cli)
+      ? await command(cli, args, cwd)
+      : await command(process.execPath, [cli, ...args], cwd);
     // Live provider output is intentionally never included in assertion messages.
     expect(
       result.code,

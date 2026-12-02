@@ -367,44 +367,51 @@ it("runs the retained coordinator in a disposable Git repository", async () => {
   );
   expect(code, output.join("")).toBe(0);
   expect(output.join("")).toContain("session_web  active");
-  expect(output.join("")).toContain(`Current repository: ${repo}/.git`);
-});
-it("starts without a terminal and exits cleanly on SIGTERM", async () => {
-  const root = await mkdtemp(join(tmpdir(), "web-cli-"));
-  roots.push(root);
-  const child = spawn(
-    process.execPath,
-    [resolve("dist/cli.js"), "dashboard", "--web", "--no-open"],
-    {
-      env: { ...process.env, SESH_INTEGRATOR_HOME: root },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+  expect(output.join("")).toContain(
+    `Current repository: ${join(repo, ".git")}`,
   );
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      let output = "";
-      const timeout = setTimeout(
-        () => reject(Error("Startup timed out")),
-        5000,
-      );
-      child.stdout.on("data", (chunk) => {
-        output += chunk;
-        const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
-        if (match) {
-          clearTimeout(timeout);
-          resolve(match[0]);
-        }
-      });
-      child.once("error", reject);
-    });
-    expect((await fetch(url)).status).toBe(200);
-    const closed = once(child, "close");
-    child.kill("SIGTERM");
-    expect((await closed)[0]).toBe(0);
-  } finally {
-    if (child.exitCode === null) child.kill("SIGTERM");
-  }
 });
+// Windows cannot deliver SIGTERM to another process: kill() terminates it
+// without running its handlers, so graceful cancellation exists only on POSIX.
+it.skipIf(process.platform === "win32")(
+  "starts without a terminal and exits cleanly on SIGTERM",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "web-cli-"));
+    roots.push(root);
+    const child = spawn(
+      process.execPath,
+      [resolve("dist/cli.js"), "dashboard", "--web", "--no-open"],
+      {
+        env: { ...process.env, SESH_INTEGRATOR_HOME: root },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        let output = "";
+        const timeout = setTimeout(
+          () => reject(Error("Startup timed out")),
+          5000,
+        );
+        child.stdout.on("data", (chunk) => {
+          output += chunk;
+          const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
+          if (match) {
+            clearTimeout(timeout);
+            resolve(match[0]);
+          }
+        });
+        child.once("error", reject);
+      });
+      expect((await fetch(url)).status).toBe(200);
+      const closed = once(child, "close");
+      child.kill("SIGTERM");
+      expect((await closed)[0]).toBe(0);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGTERM");
+    }
+  },
+);
 
 it("preserves UTF-8 characters split across HTTP request chunks", async () => {
   const run = vi.fn(async () => 0);

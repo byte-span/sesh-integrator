@@ -23,6 +23,14 @@ export interface GitWorktree {
   locked?: string;
 }
 
+/**
+ * An absolute path Git printed, in this platform's form: Git for Windows
+ * prints C:/x/y, while Node and recorded sessions use C:\x\y.
+ */
+export function gitPath(path: string): string {
+  return process.platform === "win32" ? resolve(path) : path;
+}
+
 export async function git(args: string[], cwd: string): Promise<string> {
   return await runChecked("git", args, cwd);
 }
@@ -352,7 +360,7 @@ export async function listWorktrees(cwd: string): Promise<GitWorktree[]> {
   for (const line of output.split("\n")) {
     if (line.startsWith("worktree ")) {
       if (current) result.push(current);
-      current = { path: line.slice(9), head: null, branch: null };
+      current = { path: gitPath(line.slice(9)), head: null, branch: null };
     } else if (current && line.startsWith("HEAD ")) {
       current.head = line.slice(5);
     } else if (current && line.startsWith("branch ")) {

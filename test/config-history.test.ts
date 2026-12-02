@@ -25,6 +25,7 @@ import {
 import { startWebDashboard } from "../src/dashboard-web.js";
 import { writeConfig, writeConfigFile } from "../src/runtime.js";
 import type { Config } from "../src/types.js";
+import { posixMode } from "./fake-program.js";
 
 const roots: string[] = [];
 const servers: Awaited<ReturnType<typeof startWebDashboard>>[] = [];
@@ -74,7 +75,7 @@ it("keeps replaced text, newest first, and never records new or unchanged files"
   expect(snapshot).toMatchObject({ version: 1, text: text(config(1)) });
   expect(Date.parse(snapshot.replacedAt)).not.toBeNaN();
   const file = join(configHistoryDirectory(path), `${entries[0]!.id}.json`);
-  expect((await stat(file)).mode & 0o777).toBe(0o600);
+  expect(await posixMode(file, 0o600)).toBe(0o600);
 
   await expect(readConfigSnapshot(path, "../config")).rejects.toThrow(
     "Invalid history entry",

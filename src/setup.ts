@@ -7,19 +7,10 @@ import {
   coordinatorDescription,
 } from "./coordinator.js";
 import { readSessions, withConfigLock } from "./runtime.js";
-import { constants } from "node:fs";
-import {
-  access,
-  stat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { execFileSync } from "node:child_process";
@@ -40,28 +31,15 @@ import {
   skillStatus,
   skillTargetStatus,
 } from "./skill.js";
+import { executableOnPath } from "./executable.js";
+import { replaceFile } from "./replace-file.js";
+
+export { executableOnPath };
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const start = "<!-- codex-handoff:managed:start -->";
 const end = "<!-- codex-handoff:managed:end -->";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-
-export async function executableOnPath(
-  command: string,
-  path = process.env.PATH ?? "",
-): Promise<boolean> {
-  for (const directory of path.split(delimiter).filter(Boolean)) {
-    const candidate = join(directory, command);
-    try {
-      await access(candidate, constants.X_OK);
-      if ((await stat(candidate)).isDirectory()) continue;
-      return true;
-    } catch {
-      /* Try the next PATH entry. */
-    }
-  }
-  return false;
-}
 
 async function optional(path: string): Promise<string | undefined> {
   try {
@@ -92,7 +70,7 @@ async function atomicWrite(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.sesh-setup-${process.pid}`;
   await writeFile(temporary, text, { mode: 0o600 });
-  await rename(temporary, path);
+  await replaceFile(temporary, path);
 }
 
 /**
@@ -337,7 +315,11 @@ async function setupUnlocked(args: string[], uninstall = false): Promise<void> {
     if (!uninstall) {
       if (Number(process.versions.node.split(".")[0]) < 20)
         throw new Error("Node.js 20 or newer is required.");
-      execFileSync("git", ["--version"], { stdio: "pipe", timeout: 10000 });
+      execFileSync("git", ["--version"], {
+        stdio: "pipe",
+        timeout: 10000,
+        windowsHide: true,
+      });
       await ensureRuntime();
       await retainCoordinator();
     }

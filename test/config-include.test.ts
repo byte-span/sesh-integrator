@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { escapeRegExp } from "./fake-program.js";
 
 const cli = join(process.cwd(), "dist/cli.js");
 const roots: string[] = [];
@@ -27,6 +28,8 @@ async function fixture() {
   const env = {
     ...process.env,
     HOME: root,
+    // Windows reads the home folder from USERPROFILE.
+    USERPROFILE: root,
     SESH_INTEGRATOR_HOME: runtime,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -96,10 +99,13 @@ it("loads included registrations with filled placeholders, keeps local ones firs
   const beta = await f.repo("beta");
   f.run(["register"], beta);
   // Validation proves the filled command runs: it records the filled path.
+  // The filled path is an argument, not JavaScript text: a Windows path's
+  // backslashes would be escapes inside a string literal.
   const record = (label: string) => [
     "{{node}}",
     "-e",
-    `require("fs").appendFileSync("{{codeRoot}}/validated.log", "${label}\\n")`,
+    `require("fs").appendFileSync(require("path").join(process.argv[1], "validated.log"), "${label}\\n")`,
+    "{{codeRoot}}",
   ];
   await mkdir(join(f.root, "shared"));
   await writeFile(
@@ -141,10 +147,14 @@ it("loads included registrations with filled placeholders, keeps local ones firs
   expect(status).toContain("Registration: registered");
   expect(status).toContain(`${alpha} [registered, enabled]: staging`);
   expect(status).toMatch(
-    new RegExp(`${beta} \\[registered, enabled\\].*; source: local\\n`),
+    new RegExp(
+      `${escapeRegExp(beta)} \\[registered, enabled\\].*; source: local\\n`,
+    ),
   );
   expect(status).toMatch(
-    new RegExp(`${alpha} \\[registered, enabled\\].*; source: include 2\\n`),
+    new RegExp(
+      `${escapeRegExp(alpha)} \\[registered, enabled\\].*; source: include 2\\n`,
+    ),
   );
   expect(status).toContain("Includes: 2");
   expect(status).toContain(

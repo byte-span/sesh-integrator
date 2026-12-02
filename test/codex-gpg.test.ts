@@ -23,7 +23,9 @@ afterEach(async () => {
   );
 });
 
-describe("codex-gpg wrapper", () => {
+// codex-gpg is a POSIX shell bridge to a launchd-managed gpg-agent socket
+// for Mac sandboxes; Windows has no launchd or agent sockets to bridge.
+describe.skipIf(process.platform === "win32")("codex-gpg wrapper", () => {
   it("requests launchd recovery and connects only to the canonical socket", async () => {
     const fixture = await createFixture();
     const result = await execFileAsync(wrapper, ["--version"], {

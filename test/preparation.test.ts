@@ -1,9 +1,10 @@
-import { chmod, mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { detectValidationPreparation } from "../src/preparation.js";
 import { runValidation } from "../src/process.js";
+import { writeNodeProgram } from "./fake-program.js";
 
 describe("validation preparation inference", () => {
   it("detects safe disposable framework generators across a monorepo", async () => {
@@ -32,7 +33,7 @@ describe("validation preparation inference", () => {
     expect(
       preparations.map(({ environment, cwd, command }) => ({
         environment,
-        cwd: relative(canonicalRepository, cwd),
+        cwd: relative(canonicalRepository, cwd).split(sep).join("/"),
         command,
       })),
     ).toEqual([
@@ -94,12 +95,11 @@ describe("validation preparation inference", () => {
     await writeFile(join(repository, "package-lock.json"), "{}\n");
     const binDirectory = join(repository, "node_modules/.bin");
     await mkdir(binDirectory, { recursive: true });
-    const next = join(binDirectory, "next");
-    await writeFile(
-      next,
-      "#!/usr/bin/env node\nrequire('node:fs').writeFileSync('next-env.d.ts', 'generated\\n')\n",
+    // Like npm's bin links: a script, plus next.cmd on Windows.
+    await writeNodeProgram(
+      join(binDirectory, "next"),
+      "require('node:fs').writeFileSync('next-env.d.ts', 'generated\\n')\n",
     );
-    await chmod(next, 0o755);
     await writeFile(
       join(repository, "check.mjs"),
       "import { access } from 'node:fs/promises'; await access('next-env.d.ts');\n",

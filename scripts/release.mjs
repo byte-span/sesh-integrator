@@ -36,7 +36,7 @@ export function prepareRelease({ cwd, ref, base, runId, bump }) {
   if (!/^\d+$/.test(runId ?? ""))
     throw new Error("Expected a GitHub workflow run ID");
   const git = (...args) =>
-    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true }).trim();
   if (git("rev-parse", "HEAD") !== base)
     throw new Error("Checkout differs from the dispatch commit");
   if (git("status", "--porcelain"))

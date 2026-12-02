@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { escapeRegExp } from "./fake-program.js";
 
 const cli = join(process.cwd(), "dist/cli.js");
 const roots: string[] = [];
@@ -29,6 +30,8 @@ it("sets ordered layer includes and registrations idempotently, with --check exi
   const env = {
     ...process.env,
     HOME: root,
+    // Windows reads the home folder from USERPROFILE.
+    USERPROFILE: root,
     SESH_INTEGRATOR_HOME: runtime,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -147,11 +150,13 @@ it("sets ordered layer includes and registrations idempotently, with --check exi
   const status = run(["status"], 0).stdout;
   expect(status).toMatch(
     new RegExp(
-      `${alpha} \\[registered, enabled\\].*target release.*; source: include 2\\n`,
+      `${escapeRegExp(alpha)} \\[registered, enabled\\].*target release.*; source: include 2\\n`,
     ),
   );
   expect(status).toMatch(
-    new RegExp(`${beta} \\[registered, enabled\\].*; source: include 3\\n`),
+    new RegExp(
+      `${escapeRegExp(beta)} \\[registered, enabled\\].*; source: include 3\\n`,
+    ),
   );
   expect(status).toContain("setting deliveryPolicyFile: removed (null)");
 

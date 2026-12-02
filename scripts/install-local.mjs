@@ -34,15 +34,9 @@ import {
 } from "../dist/file-lock.js";
 import { acquireRepoLock, releaseRepoLock } from "../dist/lock.js";
 import { run } from "../dist/process.js";
+import { aliases, aliasTarget } from "./cli-aliases.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
-const aliases = [
-  "seshx",
-  "sesh-integrator",
-  "pintx",
-  "parallel-integrator",
-  "codex-handoff",
-];
 const assets = [
   "skill",
   "scripts",
@@ -188,7 +182,12 @@ async function prepareBuild(cwd, session, releaseRoot) {
     }
     const dependencies = await realpath(join(cwd, "node_modules"));
     const link = join(root, "node_modules");
-    await symlink(dependencies, link, "dir");
+    // A junction needs no symlink privilege on Windows.
+    await symlink(
+      dependencies,
+      link,
+      process.platform === "win32" ? "junction" : "dir",
+    );
     await withCleanup(
       () =>
         command(
@@ -236,20 +235,11 @@ async function assetDigest(root) {
   return hash.digest("hex");
 }
 async function aliasesMatch(bin, cli) {
-  try {
-    for (const name of aliases)
-      if ((await realpath(join(bin, name))) !== cli) return false;
-    return true;
-  } catch (error) {
-    if (error.code === "ENOENT") return false;
-    throw error;
-  }
+  for (const name of aliases)
+    if ((await aliasTarget(bin, name)) !== cli) return false;
+  return true;
 }
 export async function installLocal(sessionId, cwd = project) {
-  if (process.platform === "win32")
-    throw new Error(
-      "This source snapshot installer supports Linux/macOS/WSL; use the platform's native installation procedure on Windows",
-    );
   const { session, context } = await eligible(sessionId, cwd);
   const changed = (
     await git(
@@ -377,9 +367,18 @@ export async function installLocal(sessionId, cwd = project) {
               receipt.phase = "publishing";
               receipt.assetDigest = await assetDigest(receipt.buildPath);
               await writeJsonAtomic(receiptPath, receipt);
+              // Windows has no POSIX shell; the Node installer behaves the same.
               const output = await command(
-                "sh",
-                [join(receipt.buildPath, "scripts/install-cli.sh"), "--stable"],
+                process.platform === "win32" ? process.execPath : "sh",
+                [
+                  join(
+                    receipt.buildPath,
+                    process.platform === "win32"
+                      ? "scripts/install-cli.mjs"
+                      : "scripts/install-cli.sh",
+                  ),
+                  "--stable",
+                ],
                 cwd,
                 {
                   ...process.env,
@@ -388,7 +387,7 @@ export async function installLocal(sessionId, cwd = project) {
                 },
               );
               process.stdout.write(output);
-              receipt.cliPath = await realpath(join(bin, "seshx"));
+              receipt.cliPath = await aliasTarget(bin, "seshx");
               receipt.phase = "published";
               await writeJsonAtomic(receiptPath, receipt);
             }

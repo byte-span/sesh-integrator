@@ -76,6 +76,15 @@ export async function acquireRepoLock(
     }
 
     if (owner && owner.hostname === hostname() && !isProcessAlive(owner.pid)) {
+      // The owner may have released the lock and exited after its record was
+      // read: only a record still in place belongs to a dead owner.
+      const current = await readLockMetadata(lockPath);
+      if (
+        current?.pid !== owner.pid ||
+        current.sessionId !== owner.sessionId ||
+        current.acquiredAt !== owner.acquiredAt
+      )
+        continue;
       const recovery = await inspectStaleLock(integrationWorktree);
       if (!recovery.safe) {
         throw new Error(
