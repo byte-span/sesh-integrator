@@ -4,7 +4,6 @@ import {
   readFile,
   readdir,
   realpath,
-  rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -14,6 +13,7 @@ import { connect, createServer, type Server } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { withCleanup } from "./file-lock.js";
+import { replaceFile } from "./replace-file.js";
 
 export interface QueueSettings {
   concurrency: number | "auto" | "unlimited";
@@ -209,7 +209,7 @@ async function atomicJson(path: string, value: unknown): Promise<void> {
     mode: 0o600,
     flag: "wx",
   });
-  await rename(temporary, path);
+  await replaceFile(temporary, path);
 }
 function entryPath(root: string, id: string): string {
   return join(root, "entries", `${id}.json`);

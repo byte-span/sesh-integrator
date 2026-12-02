@@ -7,7 +7,7 @@ import {
   coordinatorDescription,
 } from "./coordinator.js";
 import { readSessions, withConfigLock } from "./runtime.js";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,6 +32,7 @@ import {
   skillTargetStatus,
 } from "./skill.js";
 import { executableOnPath } from "./executable.js";
+import { replaceFile } from "./replace-file.js";
 
 export { executableOnPath };
 
@@ -69,7 +70,7 @@ async function atomicWrite(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.sesh-setup-${process.pid}`;
   await writeFile(temporary, text, { mode: 0o600 });
-  await rename(temporary, path);
+  await replaceFile(temporary, path);
 }
 
 /**
