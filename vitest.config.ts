@@ -11,9 +11,14 @@ export default defineConfig(async () => {
     );
   return {
     test: {
-      // Each test exercises disposable queue state, never the operator's queue,
-      // and never touches the operator's harness skill directories.
-      setupFiles: ["./test/queue-isolation.ts", "./test/skill-isolation.ts"],
+      // Each test builds fixtures under the canonical temp root, exercises
+      // disposable queue state, never the operator's queue, and never touches
+      // the operator's harness skill directories.
+      setupFiles: [
+        "./test/canonical-tmpdir.ts",
+        "./test/queue-isolation.ts",
+        "./test/skill-isolation.ts",
+      ],
       maxWorkers: workers.maxWorkers,
     },
   };

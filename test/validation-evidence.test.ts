@@ -129,6 +129,7 @@ describe("vitest worker bound", () => {
       boundedWorkers(availableParallelism(), 2),
     );
     expect(derived.test.setupFiles).toEqual([
+      "./test/canonical-tmpdir.ts",
       "./test/queue-isolation.ts",
       "./test/skill-isolation.ts",
     ]);
