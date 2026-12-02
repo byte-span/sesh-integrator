@@ -46,7 +46,11 @@ const legacyCli = process.env.SESH_INTEGRATOR_TEST_LEGACY_CLI;
 const temporaryRoots: string[] = [];
 // Windows starts the CLI's Git processes about four times slower, and
 // hosted runners vary about twofold.
-const TIMEOUT = process.platform === "win32" ? 300_000 : 120_000;
+const windows = process.platform === "win32";
+const TIMEOUT = windows ? 300_000 : 120_000;
+// The blocker holds the repository lock until the test releases it, at most
+// this long; waiters must have started waiting before it gives up.
+const BLOCKER_HOLD_MS = windows ? 240_000 : 60_000;
 
 afterEach(async () => {
   await Promise.all(
@@ -546,7 +550,7 @@ const passed = !files.includes("bad.txt") || fs.existsSync(allowBad);
 if (files.includes("blocker.txt") && !fs.existsSync(release)) {
   fs.writeFileSync(gate, "started\\n");
   const started = Date.now();
-  while (!fs.existsSync(release) && Date.now() - started < 60000)
+  while (!fs.existsSync(release) && Date.now() - started < ${BLOCKER_HOLD_MS})
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
 fs.appendFileSync(log, JSON.stringify({ tree, files, passed }) + "\\n");
@@ -557,7 +561,7 @@ process.exit(passed ? 0 : 3);
 `,
   );
   await updateConfig(fixture, (config) => {
-    config.lockWaitSeconds = 90;
+    config.lockWaitSeconds = windows ? 300 : 90;
     config.repositories[0].integrationValidationCommands = [
       [
         process.execPath,
@@ -710,7 +714,7 @@ async function waitFor(
   condition: () => Promise<boolean>,
   description: string,
   // Windows starts the CLI's processes about four times slower.
-  timeoutMs = process.platform === "win32" ? 120_000 : 30_000,
+  timeoutMs = windows ? 120_000 : 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await condition())) {
