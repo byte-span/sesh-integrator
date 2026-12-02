@@ -10,8 +10,8 @@ export default defineConfig(async () => {
       `Vitest workers: ${workers.maxWorkers} (${workers.source})\n`,
     );
   // Windows starts processes about four times slower than Linux and macOS,
-  // and Git-heavy tests spawn hundreds of them.
-  const timeout = process.platform === "win32" ? 120_000 : 30_000;
+  // and Git-heavy tests spawn hundreds of them; hosted runners vary twofold.
+  const timeout = process.platform === "win32" ? 180_000 : 30_000;
   return {
     test: {
       testTimeout: timeout,

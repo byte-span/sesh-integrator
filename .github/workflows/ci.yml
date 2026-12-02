@@ -23,8 +23,9 @@ jobs:
   validate:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # Git-heavy tests run slower on Windows.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
+    # Git-heavy tests run about four times slower on Windows, where the suite
+    # took 35 to 50 minutes. A stuck test fails within minutes (test watchdog).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 30 }}
     strategy:
       fail-fast: false
       matrix:

@@ -72,14 +72,25 @@ export function resolveWindowsExecutable(
   };
   if (isAbsolute(command) || hasPathSeparator(command))
     return runnable(resolve(cwd, command));
+  // Lifecycle commands start Git hundreds of times; a PATH search costs
+  // several file checks per entry, so reuse a result that still exists.
+  const key = [command, pathValue(env), extensions.join(";"), bare].join("\0");
+  const cached = resolved.get(key);
+  if (cached && isFile(cached)) return cached;
   for (const entry of pathValue(env).split(delimiter)) {
     const directory = entry.trim().replace(/^"(.*)"$/, "$1");
     if (!directory || !isAbsolute(directory)) continue;
     const found = runnable(join(directory, command));
-    if (found) return found;
+    if (found) {
+      resolved.set(key, found);
+      return found;
+    }
   }
+  resolved.delete(key);
   return undefined;
 }
+
+const resolved = new Map<string, string>();
 
 /**
  * Interpreter and arguments from a `#!` line, without an `env` hop. A
