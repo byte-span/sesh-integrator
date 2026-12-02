@@ -474,10 +474,26 @@ async function createFixture(optIn: boolean): Promise<Fixture> {
   await writeFile(
     fixture.validator,
     `const fs = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const [log, label] = process.argv.slice(2);
-const tree = execFileSync("git", ["write-tree"], { encoding: "utf8" }).trim();
-fs.appendFileSync(log, JSON.stringify({ label, tree }) + "\\n");
+const git = (args, env) =>
+  execFileSync("git", args, { encoding: "utf8", env }).trim();
+// Grouped checks run at once in one worktree, and git write-tree locks the
+// index it reads. Write the validated index tree from a private copy instead.
+const index = resolve(git(["rev-parse", "--git-path", "index"]));
+const copy = fs.mkdtempSync(join(tmpdir(), "validate-index-"));
+try {
+  fs.copyFileSync(index, join(copy, "index"));
+  const tree = git(["write-tree"], {
+    ...process.env,
+    GIT_INDEX_FILE: join(copy, "index"),
+  });
+  fs.appendFileSync(log, JSON.stringify({ label, tree }) + "\\n");
+} finally {
+  fs.rmSync(copy, { recursive: true, force: true });
+}
 `,
   );
   const check = (label: string) => [
