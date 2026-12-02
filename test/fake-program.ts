@@ -107,3 +107,8 @@ export function runProgram(
     }),
   );
 }
+
+/** `text` as a literal in a regular expression, such as a Windows path. */
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { escapeRegExp } from "./fake-program.js";
 
 const cli = join(process.cwd(), "dist/cli.js");
 const roots: string[] = [];
@@ -143,10 +144,14 @@ it("loads included registrations with filled placeholders, keeps local ones firs
   expect(status).toContain("Registration: registered");
   expect(status).toContain(`${alpha} [registered, enabled]: staging`);
   expect(status).toMatch(
-    new RegExp(`${beta} \\[registered, enabled\\].*; source: local\\n`),
+    new RegExp(
+      `${escapeRegExp(beta)} \\[registered, enabled\\].*; source: local\\n`,
+    ),
   );
   expect(status).toMatch(
-    new RegExp(`${alpha} \\[registered, enabled\\].*; source: include 2\\n`),
+    new RegExp(
+      `${escapeRegExp(alpha)} \\[registered, enabled\\].*; source: include 2\\n`,
+    ),
   );
   expect(status).toContain("Includes: 2");
   expect(status).toContain(

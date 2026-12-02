@@ -367,7 +367,9 @@ it("runs the retained coordinator in a disposable Git repository", async () => {
   );
   expect(code, output.join("")).toBe(0);
   expect(output.join("")).toContain("session_web  active");
-  expect(output.join("")).toContain(`Current repository: ${repo}/.git`);
+  expect(output.join("")).toContain(
+    `Current repository: ${join(repo, ".git")}`,
+  );
 });
 // Windows cannot deliver SIGTERM to another process: kill() terminates it
 // without running its handlers, so graceful cancellation exists only on POSIX.

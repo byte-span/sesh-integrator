@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, extname, join } from "node:path";
 import {
   configuredParticipants,
   findOnPath,
@@ -80,7 +80,8 @@ const registration = (
 async function program(directory: string, name: string, mode = 0o755) {
   await mkdir(directory, { recursive: true });
   // Windows marks programs by a PATHEXT extension, not an executable bit.
-  const windowsProgram = process.platform === "win32" && mode & 0o111;
+  const windowsProgram =
+    process.platform === "win32" && mode & 0o111 && !extname(name);
   const file = join(directory, windowsProgram ? `${name}.CMD` : name);
   await writeFile(file, windowsProgram ? "@exit /b 0\r\n" : "#!/bin/sh\n");
   await chmod(file, mode);
@@ -176,7 +177,9 @@ it("lists branches, remotes, configured names and programs without changing anyt
 
 it("finds Windows programs through PATHEXT", async () => {
   const bin = join(await temp(), "bin");
-  await program(bin, "gpg");
+  await mkdir(bin, { recursive: true });
+  // Without a PATHEXT extension, gpg is not a Windows program.
+  await writeFile(join(bin, "gpg"), "#!/bin/sh\n", { mode: 0o755 });
   const cmd = await program(bin, "gpg.CMD");
   expect(
     await findOnPath("gpg", { Path: bin, PATHEXT: ".EXE;.CMD" }, "win32"),
