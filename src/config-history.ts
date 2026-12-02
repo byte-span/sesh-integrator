@@ -1,13 +1,7 @@
 import { randomBytes } from "node:crypto";
-import {
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { replaceFile } from "./replace-file.js";
 
 // Every config.json write keeps the text it replaces, so a change made from
 // the CLI or the dashboard can be compared and restored later.
@@ -89,7 +83,7 @@ export async function recordConfigSnapshot(
     encoding: "utf8",
     mode: 0o600,
   });
-  await rename(temporary, path);
+  await replaceFile(temporary, path);
 }
 
 function parseSnapshot(text: string, id: string): ConfigSnapshot | null {

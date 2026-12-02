@@ -19,7 +19,6 @@ import {
   mkdir,
   readFile,
   readdir,
-  rename,
   rm,
   stat,
   writeFile,
@@ -42,6 +41,7 @@ import {
   validationFilePathsConfigError,
 } from "./validation.js";
 import { isIntegrationBatchingConfig } from "./batch-settings.js";
+import { replaceFile } from "./replace-file.js";
 
 export const DEFAULT_INTEGRATION_BRANCH = "sesh-integrator/integration";
 
@@ -816,7 +816,7 @@ export async function writeJsonAtomic(
     "hex",
   )}.tmp`;
   await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await replaceFile(temporary, path);
 }
 
 export function isNodeError(error: unknown): error is NodeJS.ErrnoException {

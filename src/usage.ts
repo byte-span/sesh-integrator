@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
   unknownUsage,
   type UsageRow,
 } from "./usage-normalization.js";
+import { replaceFile } from "./replace-file.js";
 
 export const usageWindows = [1, 4, 12, 24] as const;
 export type UsageLimits = Partial<
@@ -93,7 +94,7 @@ async function saveRecord(
     flag: "wx",
     mode: 0o600,
   });
-  await rename(temporary, join(folder, `${record.id}.json`));
+  await replaceFile(temporary, join(folder, `${record.id}.json`));
 }
 /** A pending record is durable before a provider is launched. A killed call stays unknown. */
 export async function beginUsageCall(
