@@ -624,7 +624,9 @@ it.each(["established", "TIME_WAIT"])(
       // Only OS-assigned client ports collide (Node binds explicit ones with
       // SO_REUSEADDR), so find a queue whose legacy port the OS just used.
       let occupied = 0;
-      for (let attempt = 0; attempt < 20 && !occupied; attempt++) {
+      // Windows hands out client ports from 49152 up to 65535; a run may
+      // begin near the top of that range, above the legacy ports.
+      for (let attempt = 0; attempt < 1000 && !occupied; attempt++) {
         const client = connect(
           (peer.address() as AddressInfo).port,
           "127.0.0.1",
