@@ -4,9 +4,12 @@ import { afterAll, afterEach, beforeEach, expect } from "vitest";
 // A test blocked in a synchronous call, such as a child process that never
 // exits, can never reach its own timeout, and the whole run would wait for
 // the CI job limit. A watchdog thread keeps running while this one is
-// blocked: when one test runs far past the longest test timeout (120s), it
-// stops that test's child processes, so the test fails and the run goes on.
-const limitMs = Number(process.env.SESH_TEST_WATCHDOG_MS) || 300_000;
+// blocked: when one test runs far past the longest test timeout (120s, or
+// 300s on Windows), it stops that test's child processes, so the test fails
+// and the run goes on.
+const limitMs =
+  Number(process.env.SESH_TEST_WATCHDOG_MS) ||
+  (process.platform === "win32" ? 600_000 : 300_000);
 const started = new Float64Array(new SharedArrayBuffer(8));
 const name = new Uint8Array(new SharedArrayBuffer(512));
 const watchdog = new Worker(

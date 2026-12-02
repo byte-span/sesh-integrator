@@ -196,7 +196,10 @@ non-listening socket occupies it, which rejects their listeners too. On Linux,
 the socket table decides: a port held outside this network namespace, such as
 a Windows listener, client socket or excluded port range under WSL mirrored
 networking, is skipped as well, because older coordinators cannot bind it
-either. Any listener in the namespace is still waited for.
+either. Any listener in the namespace is still waited for. Native Windows
+refuses listeners in its excluded port ranges (blocks that Hyper-V, WinNAT or
+Docker reserve): every participant then moves to the next port in the same
+range, and skips an excluded older-coordinator port, which nothing can bind.
 
 Dead local waiting owners are safely removed on the next admission. A dead
 **running** owner may have surviving children, so its slot stays occupied and

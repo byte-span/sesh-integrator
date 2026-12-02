@@ -249,7 +249,7 @@ export async function gate<T>(
   const deadline = Date.now() + waitMs;
   for (;;) {
     signal?.throwIfAborted();
-    const server = await listen(port);
+    const server = await listenMutex(port, reuse);
     let legacy: Server | "busy" | "occupied" = "busy";
     if (server)
       try {
@@ -284,6 +284,8 @@ export async function gate<T>(
 async function holdLegacy(port: number): Promise<Server | "busy" | "occupied"> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const server = await listen(port);
+    // No coordinator can listen in a port range Windows excludes.
+    if (server === "excluded") return "occupied";
     if (server) return server;
     if (await listening(port)) return "busy";
   }
@@ -342,11 +344,37 @@ function close(server: Server): Promise<void> {
     server.close((error) => (error ? reject(error) : resolve())),
   );
 }
-function listen(port: number): Promise<Server | undefined> {
+// Windows refuses listeners in its excluded port ranges (blocks Hyper-V,
+// WinNAT or Docker reserve) with EACCES. Every process on the machine sees
+// the same exclusions, so all participants move on to the same next port.
+const mutexPorts = new Map<number, number>();
+async function listenMutex(
+  port: number,
+  reuse: boolean,
+): Promise<Server | undefined> {
+  const start = reuse ? 15000 : 10000;
+  let candidate = mutexPorts.get(port) ?? port;
+  for (let tried = 0; tried < 5000; tried++) {
+    const server = await listen(candidate);
+    if (server !== "excluded") {
+      mutexPorts.set(port, candidate);
+      return server;
+    }
+    candidate = start + ((candidate - start + 1) % 5000);
+  }
+  throw new Error(
+    `Build queue admission needs a loopback port in ${start}-${start + 4999}, and this computer excludes all of them`,
+  );
+}
+function listen(port: number): Promise<Server | undefined | "excluded"> {
   return new Promise((resolve, reject) => {
     const server = createServer((socket) => socket.destroy());
     server.once("error", (error) =>
-      code(error) === "EADDRINUSE" ? resolve(undefined) : reject(error),
+      code(error) === "EADDRINUSE"
+        ? resolve(undefined)
+        : code(error) === "EACCES"
+          ? resolve("excluded")
+          : reject(error),
     );
     server.listen({ host: "127.0.0.1", port, exclusive: true }, () =>
       resolve(server),
