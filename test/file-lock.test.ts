@@ -1,6 +1,7 @@
 import { runValidation } from "../src/process.js";
 import * as fs from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -262,6 +263,29 @@ it("recognizes legacy repository owner records and refuses busy legacy locks", a
     "Timed out",
   );
   expect(await readLockMetadata(path)).toEqual(owner);
+});
+
+it("takes a lock whose owner released it and exited after its record was read", async () => {
+  await fixture();
+  const path = join(runtimePaths().locks, "repo.lock");
+  const owner = {
+    pid: 2_000_000_000,
+    hostname: hostname(),
+    sessionId: "finished",
+    acquiredAt: "then",
+    startedAt: "then",
+  };
+  await fs.writeFile(path, JSON.stringify(owner));
+  // The owner releases its lock and exits just as the waiter checks it.
+  const kill = process.kill.bind(process);
+  vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== owner.pid) return kill(pid, signal);
+    rmSync(path, { force: true });
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  });
+  const lock = await acquireRepoLock("repo", "next", 5, "/not-used");
+  expect((await readLockMetadata(path))?.sessionId).toBe("next");
+  await releaseRepoLock(lock);
 });
 
 it("preserves malformed metadata and does not treat it as a dead owner", async () => {
