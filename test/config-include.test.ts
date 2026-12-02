@@ -99,10 +99,13 @@ it("loads included registrations with filled placeholders, keeps local ones firs
   const beta = await f.repo("beta");
   f.run(["register"], beta);
   // Validation proves the filled command runs: it records the filled path.
+  // The filled path is an argument, not JavaScript text: a Windows path's
+  // backslashes would be escapes inside a string literal.
   const record = (label: string) => [
     "{{node}}",
     "-e",
-    `require("fs").appendFileSync("{{codeRoot}}/validated.log", "${label}\\n")`,
+    `require("fs").appendFileSync(require("path").join(process.argv[1], "validated.log"), "${label}\\n")`,
+    "{{codeRoot}}",
   ];
   await mkdir(join(f.root, "shared"));
   await writeFile(

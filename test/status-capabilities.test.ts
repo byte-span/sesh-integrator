@@ -28,7 +28,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0))
-    await fs.rm(root, { recursive: true, force: true });
+    // Windows may still hold a directory a just-ended Git process used.
+    await fs.rm(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 200,
+    });
 });
 async function fixture() {
   const root = await fs.mkdtemp(join(tmpdir(), "sesh-status-"));
