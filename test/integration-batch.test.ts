@@ -499,15 +499,32 @@ async function startWaiting(
       legacy ? { PARALLEL_INTEGRATOR_TEST_LEGACY_INTEGRATE: "1" } : {},
       executable,
     );
-    await waitFor(async () => {
-      const session = (await sessions(fixture)).find(
-        (item) => item.worktreePath === worktree,
+    // An integration that ends before it waits can never be observed
+    // waiting: report how it ended instead of waiting out the deadline.
+    let ended: CliResult | undefined;
+    void result.then((value) => (ended = value));
+    let last: unknown;
+    try {
+      await waitFor(async () => {
+        if (ended)
+          throw new Error(
+            `${name} integrate exited ${ended.code} before waiting for the repository lock:\n${ended.stdout}\n${ended.stderr}`,
+          );
+        const session = (await sessions(fixture)).find(
+          (item) => item.worktreePath === worktree,
+        );
+        last = session;
+        return (
+          session?.waitingForLock === true &&
+          (legacy ? session.status === "ready" : !!session.integrationWait)
+        );
+      }, `${name} to wait for the repository lock`);
+    } catch (error) {
+      throw new Error(
+        `${(error as Error).message}\nLast session record: ${JSON.stringify(last)}`,
+        { cause: error },
       );
-      return (
-        session?.waitingForLock === true &&
-        (legacy ? session.status === "ready" : !!session.integrationWait)
-      );
-    }, `${name} to wait for the repository lock`);
+    }
     started.push({ worktree, result });
   }
   return started;
