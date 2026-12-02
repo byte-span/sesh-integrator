@@ -14,7 +14,8 @@ For vulnerabilities, follow [SECURITY.md](SECURITY.md).
 ## Local development
 
 Use Node.js 20 or newer, Git, and pnpm 10.14.0 (the version in `package.json`).
-CI currently exercises Linux and macOS with Node.js 20, 22, and 24.
+CI runs Linux, macOS and Windows with Node.js 22 on every pull request, and
+with Node.js 20, 22, and 24 weekly and on manual runs.
 
 ```bash
 pnpm install --frozen-lockfile

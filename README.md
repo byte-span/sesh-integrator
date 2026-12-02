@@ -69,7 +69,7 @@ launched builds remain outside the queue.
 ## Quickstart
 
 Requires **Node.js 20+**, **Git**, and a supported coding harness.
-CI covers Linux and macOS; Windows is not currently verified.
+CI runs on Linux, macOS and Windows; native Windows use is not yet verified.
 
 ### Install
 
