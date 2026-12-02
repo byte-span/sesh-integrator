@@ -69,7 +69,7 @@ launched builds remain outside the queue.
 ## Quickstart
 
 Requires **Node.js 20+**, **Git**, and a supported coding harness.
-CI runs on Linux, macOS and Windows; native Windows use is not yet verified.
+CI runs on Linux, macOS and Windows.
 
 ### Install
 
@@ -85,6 +85,9 @@ seshx setup
 ```
 
 The source installer uses `~/.local/bin`; make sure it is on your `PATH`.
+On Windows, run `node scripts/install-cli.mjs` instead of the shell script
+(it works on every platform); it adds `%USERPROFILE%\.local\bin` to your user
+`PATH`, so open a new terminal before running `seshx setup`.
 `setup` lets you select harnesses and previews the workflow skill and global
 instruction files it will install. It preserves personal instructions outside
 the managed block and leaves repository instructions untouched.

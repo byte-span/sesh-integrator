@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { Session } from "../src/types.js";
 
@@ -392,7 +392,7 @@ process.stdout.write(JSON.stringify({ headRefName: "claude/pr", headRefOid: ${JS
 `,
   );
   await chmod(join(bin, "gh"), 0o755);
-  const env = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+  const env = { PATH: [bin, process.env.PATH ?? ""].join(delimiter) };
 
   const fork = f.adopt(
     ["https://github.com/acme/widget/pull/2", "--rollout", "none"],

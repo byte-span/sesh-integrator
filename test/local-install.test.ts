@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { aliasTarget } from "../scripts/cli-aliases.mjs";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -49,7 +50,7 @@ async function fixture() {
   await symlink(
     join(process.cwd(), "node_modules"),
     join(repo, "node_modules"),
-    "dir",
+    process.platform === "win32" ? "junction" : "dir",
   );
   await writeFile(
     join(repo, ".gitignore"),
@@ -182,7 +183,7 @@ it("installs the exact promoted tree, excludes ignored build contamination, refr
     "parallel-integrator",
     "codex-handoff",
   ])
-    expect(await realpath(join(f.bin, name))).toBe(first.cliPath);
+    expect(await aliasTarget(f.bin, name)).toBe(first.cliPath);
 });
 
 it("preserves missing registered worktrees while still excluding their paths as installation destinations", async () => {
@@ -236,7 +237,7 @@ it("retains an installed CLI and records a guidance blocker, then retries withou
   expect(await readFile(guidance, "utf8")).toContain(
     "# Personal sesh-integrator",
   );
-  expect(await realpath(join(f.bin, "seshx"))).toBe(blocked.cliPath);
+  expect(await aliasTarget(f.bin, "seshx")).toBe(blocked.cliPath);
   await writeFile(guidance, original); // Fixture owner resolves the intentional edit.
   expect(f.install()).toContain("Local installation: verified");
   expect((await f.receipt()).cliPath).toBe(blocked.cliPath);
@@ -284,7 +285,11 @@ it("permits verified local installation with only remote publishing pending, and
 it("refuses release destinations inside a worktree even through a symlink", async () => {
   const f = await fixture();
   await f.promote();
-  await symlink(f.repo, f.releases, "dir");
+  await symlink(
+    f.repo,
+    f.releases,
+    process.platform === "win32" ? "junction" : "dir",
+  );
   expect(f.install(1)).toContain("outside all repository worktrees");
   await expect(readdir(f.bin)).rejects.toThrow();
 });
@@ -292,26 +297,38 @@ it("refuses release destinations inside a worktree even through a symlink", asyn
 it("reports partial alias publication, preserves the earlier release, and completes on retry", async () => {
   const f = await fixture();
   await f.promote();
-  const tools = join(f.root, "tools");
-  await mkdir(tools);
-  const actualMv = execFileSync("sh", ["-c", "command -v mv"], {
-    encoding: "utf8",
-  }).trim();
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  await writeFile(
-    join(tools, "mv"),
-    `#!/bin/sh\ncase "$3" in */pintx) exit 73;; esac\nexec ${quote(actualMv)} "$@"\n`,
-    { mode: 0o755 },
-  );
-  f.env.PATH = `${tools}:${process.env.PATH}`;
+  // Make publishing the pintx alias fail after seshx is already published.
+  let unblock: () => Promise<void>;
+  if (process.platform === "win32") {
+    // The Node installer cannot replace a directory with a launcher.
+    const blocker = join(f.bin, "pintx.cmd");
+    await mkdir(join(blocker, "occupied"), { recursive: true });
+    unblock = () => rm(blocker, { recursive: true });
+  } else {
+    const tools = join(f.root, "tools");
+    await mkdir(tools);
+    const actualMv = execFileSync("sh", ["-c", "command -v mv"], {
+      encoding: "utf8",
+    }).trim();
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    await writeFile(
+      join(tools, "mv"),
+      `#!/bin/sh\ncase "$3" in */pintx) exit 73;; esac\nexec ${quote(actualMv)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    f.env.PATH = `${tools}:${process.env.PATH}`;
+    unblock = async () => {
+      f.env.PATH = process.env.PATH;
+    };
+  }
   const output = f.install(1);
   expect(output).toContain("preserved release snapshot:");
-  expect(output).toContain("exit 73");
+  if (process.platform !== "win32") expect(output).toContain("exit 73");
   expect(output).toContain("Local installation incomplete (publishing)");
-  const partiallyPublished = await realpath(join(f.bin, "seshx"));
+  const partiallyPublished = (await aliasTarget(f.bin, "seshx"))!;
   expect(await readFile(partiallyPublished, "utf8")).toContain("seshx");
   expect((await f.receipt()).phase).toBe("publishing");
-  f.env.PATH = process.env.PATH;
+  await unblock();
   expect(f.install()).toContain("Local installation: verified");
   expect(await readFile(partiallyPublished, "utf8")).toContain("seshx");
 });

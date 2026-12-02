@@ -14,12 +14,13 @@ export default defineConfig(async () => {
       // Each test builds fixtures under the canonical temp root, ignores the
       // machine's Git configuration, exercises disposable queue state, never
       // the operator's queue, and never touches the operator's harness skill
-      // directories.
+      // directories. A watchdog stops a test file stuck far past its timeout.
       setupFiles: [
         "./test/canonical-tmpdir.ts",
         "./test/git-config-isolation.ts",
         "./test/queue-isolation.ts",
         "./test/skill-isolation.ts",
+        "./test/test-watchdog.ts",
       ],
       maxWorkers: workers.maxWorkers,
     },

@@ -7,6 +7,7 @@ import {
 } from "./build-queue.js";
 import { withCleanup } from "./file-lock.js";
 import { spawnFailure } from "./execution-error.js";
+import { spawnTarget } from "./executable.js";
 import { recordSubprocess } from "./performance.js";
 import type { CommandResult } from "./types.js";
 
@@ -130,9 +131,15 @@ function execute(
   signal.throwIfAborted();
   const started = process.hrtime.bigint();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const target = spawnTarget(command, args, { cwd });
+    const child = spawn(target.command, target.args, {
       cwd,
       env: process.env,
+      // No console window flashes when a GUI harness runs seshx on Windows.
+      windowsHide: true,
+      ...(target.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -197,6 +204,7 @@ async function terminateTree(pid: number): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
         stdio: "ignore",
+        windowsHide: true,
       });
       killer.once("error", (error) =>
         reject(

@@ -951,6 +951,14 @@ function batchApplyCommand(
 }
 
 function shellWord(value: string): string {
+  // Windows shells take a path's backslashes literally. Paths cannot contain
+  // double quotes there; other text uses PowerShell's single quotes.
+  if (process.platform === "win32")
+    return /^[A-Za-z0-9_@%+=:,./\\-]+$/.test(value)
+      ? value
+      : value.includes('"')
+        ? `'${value.replace(/'/g, "''")}'`
+        : `"${value}"`;
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value)
     ? value
     : `'${value.replace(/'/g, `'\\''`)}'`;

@@ -62,10 +62,13 @@ jobs:
         if: runner.os == 'macOS'
         run: mkdir -p "$RUNNER_TEMP/sesh-benchmark-diagnostics"
 
-      # The pretest script builds dist before Vitest starts.
+      # The pretest script builds dist before Vitest starts. Windows starts
+      # processes about four times slower, so it runs two test workers to fit
+      # the job limit (one elsewhere, from the 4-CPU build queue budget).
       - name: Build and test
         env:
           SESH_INTEGRATOR_BENCHMARK_DIAGNOSTICS_DIR: ${{ runner.os == 'macOS' && format('{0}/sesh-benchmark-diagnostics', runner.temp) || '' }}
+          SESH_VITEST_MAX_WORKERS: ${{ runner.os == 'Windows' && '2' || '' }}
         run: pnpm test
 
       - name: Check performance budgets

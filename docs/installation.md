@@ -129,6 +129,20 @@ The source installer creates CLI symlinks in `~/.local/bin`; ensure it is on
 `PATH`. Set `SESH_INTEGRATOR_BIN_DIR` to choose another user-writable directory.
 Neither installation method installs Git hooks or scheduled maintenance.
 
+On Windows, or anywhere without a POSIX shell, use the Node installers, which
+behave the same on every platform:
+
+```powershell
+node scripts/install-cli.mjs            # add --stable for a release snapshot
+node scripts/install-harnesses.mjs --installed
+```
+
+On Windows each command is a `seshx.cmd` launcher (cmd, PowerShell) plus an
+extensionless `seshx` launcher (Git Bash) in `%USERPROFILE%\.local\bin`. With
+the default directory the installer adds it to your user `PATH`; open a new
+terminal afterwards. With `SESH_INTEGRATOR_BIN_DIR` it only reports a missing
+`PATH` entry.
+
 ### Install a pinned commit
 
 To install one reviewed commit unattended (the same commands work in

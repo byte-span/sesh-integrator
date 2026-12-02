@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   parseDeliveryPolicy,
@@ -105,7 +105,7 @@ else process.exit(2);
     PARALLEL_INTEGRATOR_TEST_INCIDENT_FALLBACK: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    PATH: [bin, process.env.PATH ?? ""].join(delimiter),
     FAKE_GH_LOG: ghLog,
     FAKE_GH_STATE: ghState,
   };
