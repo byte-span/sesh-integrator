@@ -44,7 +44,9 @@ const cli =
 // (for example an installed release's dist/cli.js) instead of the test switch.
 const legacyCli = process.env.SESH_INTEGRATOR_TEST_LEGACY_CLI;
 const temporaryRoots: string[] = [];
-const TIMEOUT = 120_000;
+// Windows starts the CLI's Git processes about four times slower, and
+// hosted runners vary about twofold.
+const TIMEOUT = process.platform === "win32" ? 300_000 : 120_000;
 
 afterEach(async () => {
   await Promise.all(

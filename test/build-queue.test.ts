@@ -2,7 +2,13 @@ import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import {
+  connect,
+  createServer,
+  Server,
+  type AddressInfo,
+  type Socket,
+} from "node:net";
 import { availableParallelism, hostname, totalmem } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -709,6 +715,37 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+it("moves the admission mutex past ports the system excludes", async () => {
+  // Windows refuses listeners in excluded port ranges with EACCES.
+  const root = await realpath(queueRoot());
+  const { port, legacyPort } = admissionPorts(root);
+  const next = 10000 + ((port - 10000 + 1) % 5000);
+  const excluded = new Set([port, next, legacyPort]);
+  const listen = Server.prototype.listen;
+  vi.spyOn(Server.prototype, "listen").mockImplementation(function (
+    this: Server,
+    ...args: unknown[]
+  ) {
+    const options = args[0] as { port?: number } | undefined;
+    if (typeof options === "object" && excluded.has(options?.port ?? -1)) {
+      process.nextTick(() =>
+        this.emit(
+          "error",
+          Object.assign(new Error("listen EACCES"), { code: "EACCES" }),
+        ),
+      );
+      return this;
+    }
+    return (listen as (...a: unknown[]) => Server).apply(this, args);
+  });
+  await gate(root, async () => {
+    // Every participant takes the same next usable port, so it still excludes.
+    await expect(
+      gate(root, async () => undefined, undefined, 200),
+    ).rejects.toThrow("admission mutex busy");
+  });
+  await gate(root, async () => undefined);
+});
 it("excludes older coordinators' legacy mutex while admitting", async () => {
   const { port, legacyPort } = admissionPorts(await realpath(queueRoot()));
   await gate(queueRoot(), async () => {
