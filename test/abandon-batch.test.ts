@@ -236,8 +236,11 @@ it("previews the default selection without changing anything and lists unsaved s
   expect(withUnsaved).toContain(
     "  unsaved work: included only because --include-unsaved was given. The work stays in its branch and worktree.",
   );
+  // Suggested commands quote for the platform's shells.
   expect(withUnsaved).toContain(
-    "  seshx abandon --all --include-unsaved --apply --reason 'Stale cleanup'",
+    process.platform === "win32"
+      ? '  seshx abandon --all --include-unsaved --apply --reason "Stale cleanup"'
+      : "  seshx abandon --all --include-unsaved --apply --reason 'Stale cleanup'",
   );
   expect(withUnsaved).toContain("Left alone: 2\n");
 

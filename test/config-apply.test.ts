@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { escapeRegExp } from "./fake-program.js";
 
 const cli = join(process.cwd(), "dist/cli.js");
 const roots: string[] = [];
@@ -149,11 +150,13 @@ it("sets ordered layer includes and registrations idempotently, with --check exi
   const status = run(["status"], 0).stdout;
   expect(status).toMatch(
     new RegExp(
-      `${alpha} \\[registered, enabled\\].*target release.*; source: include 2\\n`,
+      `${escapeRegExp(alpha)} \\[registered, enabled\\].*target release.*; source: include 2\\n`,
     ),
   );
   expect(status).toMatch(
-    new RegExp(`${beta} \\[registered, enabled\\].*; source: include 3\\n`),
+    new RegExp(
+      `${escapeRegExp(beta)} \\[registered, enabled\\].*; source: include 3\\n`,
+    ),
   );
   expect(status).toContain("setting deliveryPolicyFile: removed (null)");
 

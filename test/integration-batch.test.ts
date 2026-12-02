@@ -707,7 +707,8 @@ async function exists(path: string): Promise<boolean> {
 async function waitFor(
   condition: () => Promise<boolean>,
   description: string,
-  timeoutMs = 30_000,
+  // Windows starts the CLI's processes about four times slower.
+  timeoutMs = process.platform === "win32" ? 120_000 : 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await condition())) {
