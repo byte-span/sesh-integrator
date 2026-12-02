@@ -577,14 +577,17 @@
     {
       "id": "SI-032",
       "title": "Run natively on Windows, not only inside WSL",
-      "status": "in_progress",
+      "status": "completed",
       "order": 320,
       "blocked_by": [],
       "acceptance": "The whole test suite passes on the windows-latest job of the pull-request CI (Linux and macOS stay green). Child processes resolve .cmd/.exe programs and #! scripts on Windows and start with windowsHide, so no console windows flash. node scripts/install-cli.mjs installs seshx.cmd plus a Git Bash launcher on PATH and node scripts/install-harnesses.mjs installs the skill without a POSIX shell. Evidence: the passing CI run URL.",
       "executor": "automated",
       "device_requirement": [],
       "doc": "docs/installation.md#install-from-source",
-      "evidence": []
+      "evidence": [
+        "2026-12-02: PR #71 CI run https://github.com/byte-span/sesh-integrator/actions/runs/46901397251 passed on windows-latest (58 test files and 554 tests passed, 14 skipped: POSIX signal delivery, the launchd gpg-agent bridge, the macOS upgrade script and pre-existing skips), ubuntu-latest and macos-latest at dev 1a010425bc4752ba1c8fb57763aa4492d2b2aa39.",
+        "Sessions session_mx5vi6ql_2e15be58ca (program resolution, windowsHide, Node installer, Windows-correct tests, watchdog), session_mx5wwn9p_c2b79e88f0, session_mx604zeh_1bd1bd332e, session_mx61yt59_4cc0b7b36a (admission mutex past excluded ports), session_mx641hw9_f166b40181, session_mx65tgg8_22b75ef9dd and session_mx67hx2n_713c5729d8 (file replacement retried while a reader holds it). Installer coverage on Windows: test/rename.test.ts and test/local-install.test.ts run node scripts/install-cli.mjs and the seshx.cmd launcher; adding the default bin folder to the user PATH is exercised only by a live install (fig-sync FS-090)."
+      ]
     }
   ]
 }
