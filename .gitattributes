@@ -1,0 +1,6 @@
+# Check out text files with LF on every platform. Skill hashes, shell scripts
+# and byte-for-byte test fixtures depend on it; Git for Windows would
+# otherwise convert them to CRLF.
+* text=auto eol=lf
+*.png binary
+*.gif binary

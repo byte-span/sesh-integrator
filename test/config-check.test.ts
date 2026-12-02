@@ -21,6 +21,8 @@ it("checks layer files offline: load with only the given vars, tokens, and the o
   const env = {
     ...process.env,
     HOME: join(root, "home"),
+    // Windows reads the home folder from USERPROFILE.
+    USERPROFILE: join(root, "home"),
     SESH_INTEGRATOR_HOME: runtime,
   };
   const layers = join(root, "repo", "sesh");

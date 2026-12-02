@@ -46,6 +46,13 @@ export function selection(args) {
 }
 
 export async function executable(command, env = process.env) {
+  if (process.platform === "win32") {
+    // Windows programs need a PATHEXT extension, such as npm's .cmd shims.
+    const { resolveWindowsExecutable } = await import("../dist/executable.js");
+    return resolveWindowsExecutable(command, env, process.cwd(), {
+      bare: false,
+    });
+  }
   const candidates =
     isAbsolute(command) || command.includes("/")
       ? [resolve(command)]
@@ -237,12 +244,22 @@ export function classifyFailure(text) {
 }
 
 // Bounded subprocess with capped in-memory output; never echo provider errors.
-export function execute(command, args, { cwd, env, timeoutMs = 30_000 }) {
+export async function execute(command, args, { cwd, env, timeoutMs = 30_000 }) {
+  const { spawnTarget } = await import("../dist/executable.js");
   return new Promise((done) => {
     const grouped = process.platform !== "win32";
-    const child = spawn(command, args, {
+    let target;
+    try {
+      target = spawnTarget(command, args, { cwd, env });
+    } catch {
+      done({ status: "could not start", code: null, stdout: "" });
+      return;
+    }
+    const child = spawn(target.command, target.args, {
       cwd,
       env,
+      windowsVerbatimArguments: target.windowsVerbatimArguments === true,
+      windowsHide: true,
       detached: grouped,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -259,6 +276,12 @@ export function execute(command, args, { cwd, env, timeoutMs = 30_000 }) {
     const stop = (status) => {
       try {
         if (grouped && child.pid) process.kill(-child.pid, "SIGKILL");
+        else if (child.pid && process.platform === "win32")
+          // A .cmd program's cmd.exe would die alone; stop its whole tree.
+          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
         else child.kill("SIGKILL");
       } catch {
         /* Already exited. */

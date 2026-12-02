@@ -15,6 +15,7 @@ import {
   withConfigLock,
 } from "./runtime.js";
 import { run } from "./process.js";
+import { gitPath } from "./git.js";
 
 export class CapabilityBlockedError extends Error {}
 
@@ -184,7 +185,7 @@ export async function probeCapabilities(
         cwd,
       });
       if (result.code) throw new Error(result.stderr.trim());
-      locations.push(result.stdout.trim());
+      locations.push(gitPath(result.stdout.trim()));
     });
   }
   const parents = new Set<string>();

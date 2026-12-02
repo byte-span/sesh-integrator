@@ -1,4 +1,6 @@
 #!/bin/sh
+# POSIX installer. scripts/install-cli.mjs does the same with Node on every
+# platform, including Windows.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)

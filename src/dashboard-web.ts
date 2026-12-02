@@ -203,6 +203,7 @@ export const runWebCommand: WebRunner = async (row, args, output) => {
       cwd: row.session!.worktreePath,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
+      windowsHide: true,
       env: { ...process.env, NO_COLOR: "1" },
     });
     child.stdout.setEncoding("utf8").on("data", output);
@@ -530,7 +531,7 @@ export function openWebBrowser(url: string): Promise<void> {
   const args =
     process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: "ignore" });
+    const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
     const timeout = setTimeout(() => {
       child.unref();
       resolve();

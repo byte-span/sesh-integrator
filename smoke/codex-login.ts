@@ -26,9 +26,15 @@ export async function createCodexLoginCommand(
     executable,
     `#!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-const result = spawnSync('codex', process.argv.slice(2), {
-  env: { ...process.env, ...${JSON.stringify(paths)} },
+import { spawnTarget } from ${JSON.stringify(new URL("../dist/executable.js", import.meta.url).href)};
+const env = { ...process.env, ...${JSON.stringify(paths)} };
+// Codex is a .cmd launcher when npm installs it on Windows.
+const target = spawnTarget('codex', process.argv.slice(2), { env });
+const result = spawnSync(target.command, target.args, {
+  env,
   stdio: 'inherit',
+  windowsHide: true,
+  windowsVerbatimArguments: target.windowsVerbatimArguments === true,
 });
 if (result.error) process.stderr.write('Could not start Codex for the live smoke test.\\n');
 process.exitCode = result.status ?? 1;

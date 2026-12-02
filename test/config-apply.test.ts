@@ -29,6 +29,8 @@ it("sets ordered layer includes and registrations idempotently, with --check exi
   const env = {
     ...process.env,
     HOME: root,
+    // Windows reads the home folder from USERPROFILE.
+    USERPROFILE: root,
     SESH_INTEGRATOR_HOME: runtime,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",

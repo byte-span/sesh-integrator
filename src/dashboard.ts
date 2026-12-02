@@ -1418,7 +1418,11 @@ export async function dashboardCommand(): Promise<void> {
         child = spawn(
           process.execPath,
           [fileURLToPath(new URL("./cli.js", import.meta.url)), ...args],
-          { cwd: row.session!.worktreePath, stdio: "inherit" },
+          {
+            cwd: row.session!.worktreePath,
+            stdio: "inherit",
+            windowsHide: true,
+          },
         );
         child.once("error", reject);
         child.once("close", (code, signal) =>

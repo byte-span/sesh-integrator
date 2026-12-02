@@ -7,7 +7,12 @@ export function harnessHomeEnv(
   home: string,
   extra: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  // Windows reads the home folder from USERPROFILE, not HOME.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+  };
   for (const name of [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",

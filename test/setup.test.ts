@@ -10,7 +10,12 @@ import {
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, delimiter } from "node:path";
+import { dirname, join, delimiter } from "node:path";
+import {
+  cliInstallers,
+  runInstaller,
+  writeExitProgram,
+} from "./fake-program.js";
 import { afterEach, expect, it } from "vitest";
 import { executableOnPath, managedRange } from "../src/setup.js";
 
@@ -20,17 +25,20 @@ async function fixture() {
   roots.push(home);
   const bin = join(home, "bin");
   await mkdir(bin);
-  await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  await writeExitProgram(join(bin, "claude"), 99);
   // Setup now exercises Git operations, so provide real Git while keeping
   // harness discovery isolated to this fixture.
+  const windows = process.platform === "win32";
   const gitPath = (process.env.PATH ?? "")
     .split(delimiter)
-    .map((directory) => join(directory, "git"))
+    .map((directory) => join(directory, windows ? "git.exe" : "git"))
     .find((path) => existsSync(path));
   if (!gitPath) throw new Error("Git is required for setup capability tests");
-  await symlink(gitPath, join(bin, "git"));
+  // Git for Windows' git.exe finds its installation relative to itself, so
+  // its own directory (which holds no harness programs) joins PATH there.
+  if (!windows) await symlink(gitPath, join(bin, "git"));
   const env = harnessHomeEnv(home, {
-    PATH: bin,
+    PATH: windows ? [bin, dirname(gitPath)].join(delimiter) : bin,
     SESH_INTEGRATOR_HOME: join(home, "runtime"),
   });
   const cli = (args: string[]) =>
@@ -118,32 +126,38 @@ it("requires explicit unattended selection and rejects malformed guidance before
   expect(() => managedRange("<!-- codex-handoff:managed:end -->")).toThrow();
 });
 
-it("source CLI installer does not invoke machine maintenance", async () => {
-  const { home } = await fixture();
-  const scripts = join(home, "scripts");
-  await mkdir(scripts);
-  await mkdir(join(home, "dist"));
-  await writeFile(join(home, "dist/cli.js"), "#!/usr/bin/env node\n");
-  await writeFile(
-    join(scripts, "install-cli.sh"),
-    await readFile("scripts/install-cli.sh"),
-  );
-  await writeFile(
-    join(scripts, "install-machine-safeguards.sh"),
-    "#!/bin/sh\nexit 42\n",
-    { mode: 0o755 },
-  );
-  expect(
-    execFileSync("sh", [join(scripts, "install-cli.sh")], {
-      env: { ...process.env, SESH_INTEGRATOR_BIN_DIR: join(home, "local-bin") },
-      encoding: "utf8",
-    }),
-  ).toContain("Run seshx setup");
-});
+it.each(cliInstallers)(
+  "source CLI installer does not invoke machine maintenance (%s)",
+  async (installer) => {
+    const { home } = await fixture();
+    const scripts = join(home, "scripts");
+    await mkdir(scripts);
+    await mkdir(join(home, "dist"));
+    await writeFile(join(home, "dist/cli.js"), "#!/usr/bin/env node\n");
+    for (const script of [installer, "cli-aliases.mjs"])
+      await writeFile(
+        join(scripts, script),
+        await readFile(join("scripts", script)),
+      );
+    await writeFile(
+      join(scripts, "install-machine-safeguards.sh"),
+      "#!/bin/sh\nexit 42\n",
+      { mode: 0o755 },
+    );
+    expect(
+      runInstaller(join(scripts, installer), [], {
+        env: {
+          ...process.env,
+          SESH_INTEGRATOR_BIN_DIR: join(home, "local-bin"),
+        },
+      }),
+    ).toContain("Run seshx setup");
+  },
+);
 
 it("detects agy and preserves legacy Gemini skills while installing Antigravity", async () => {
   const { home, bin, cli } = await fixture();
-  await writeFile(join(bin, "agy"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeExitProgram(join(bin, "agy"), 0);
   const legacy = join(home, ".gemini/skills/sesh-integrator-workflow");
   await mkdir(legacy, { recursive: true });
   await writeFile(join(legacy, "SKILL.md"), "custom legacy workflow");

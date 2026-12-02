@@ -176,9 +176,8 @@ from source promotion alone. A failure can occur after aliases were published;
 inspect the receipt and retry the same command after resolving its exact blocker.
 Unknown locks, old releases, and build artifacts are never automatically removed.
 
-The source helper uses the existing POSIX installer and supports Linux, macOS
-and WSL. Native Windows fails before installation; use its native validated
-snapshot procedure. It changes this machine only and never publishes a release
+The source helper uses the POSIX installer on Linux, macOS and WSL, and
+`scripts/install-cli.mjs` on native Windows. It changes this machine only and never publishes a release
 or restarts running processes. For dashboard changes, separately verify the
 installed renderer and restart the user's dashboard only when authorized, or
 record that restart as an outstanding follow-up.

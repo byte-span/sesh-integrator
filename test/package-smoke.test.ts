@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { registerSmoke, smokeFixture } from "./smoke-fixture.js";
+import { writeExitProgram } from "./fake-program.js";
 
 it("installs the packed release and completes an isolated CLI workflow", async () => {
   const bootstrap = await smokeFixture();
@@ -32,7 +33,13 @@ it("installs the packed release and completes an isolated CLI workflow", async (
       archive,
     ]);
     expect(install.code, install.stderr).toBe(0);
-    installed = await smokeFixture(join(prefix, "bin/seshx"));
+    // npm puts global commands in prefix/bin, or as .cmd launchers in the
+    // prefix itself on Windows.
+    installed = await smokeFixture(
+      process.platform === "win32"
+        ? join(prefix, "seshx.cmd")
+        : join(prefix, "bin/seshx"),
+    );
     const f = installed;
     expect((await f.run(f.repo, ["--help"])).stdout).toContain("seshx");
     // The packed build reports the commit it was built from.
@@ -42,9 +49,7 @@ it("installs the packed release and completes an isolated CLI workflow", async (
     await f.run(f.repo, ["setup", "--harness", "codex", "--yes"]);
     await registerSmoke(f);
     const fake = join(f.root, "codex-version");
-    await writeFile(fake, '#!/bin/sh\necho "smoke harness 1.0"\n', {
-      mode: 0o755,
-    });
+    await writeExitProgram(fake, 0, "smoke harness 1.0\n");
     await f.configure((c) => {
       c.codexCommand = fake;
     });

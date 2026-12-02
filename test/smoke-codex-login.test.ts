@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import {
   codexLoginPaths,
@@ -11,8 +11,8 @@ import {
 it("uses the existing Codex home without a separate login or budget setting", () => {
   expect(codexLoginPaths({}, "/normal-home")).toEqual({
     HOME: "/normal-home",
-    CODEX_HOME: "/normal-home/.codex",
-    XDG_CONFIG_HOME: "/normal-home/.config",
+    CODEX_HOME: resolve(join("/normal-home", ".codex")),
+    XDG_CONFIG_HOME: join("/normal-home", ".config"),
   });
   expect(
     codexLoginPaths(
@@ -21,7 +21,7 @@ it("uses the existing Codex home without a separate login or budget setting", ()
     ),
   ).toEqual({
     HOME: "/normal-home",
-    CODEX_HOME: "/custom-codex",
+    CODEX_HOME: resolve("/custom-codex"),
     XDG_CONFIG_HOME: "/custom-config",
   });
   expect(
@@ -29,7 +29,7 @@ it("uses the existing Codex home without a separate login or budget setting", ()
       { SESH_SMOKE_HOME: "/optional-test-home", CODEX_HOME: "/custom-codex" },
       "/normal-home",
     ).CODEX_HOME,
-  ).toBe("/optional-test-home/.codex");
+  ).toBe(join("/optional-test-home", ".codex"));
 });
 
 it("preserves sandbox arguments, stdin and failure status while selecting login paths", async () => {
@@ -55,7 +55,11 @@ process.exit(7);
     const args = ["exec", "--sandbox", "workspace-write", "-"];
     const result = spawnSync(process.execPath, [executable, ...args], {
       env: {
-        PATH: `${bin}:${dirname(process.execPath)}`,
+        PATH: [bin, dirname(process.execPath)].join(delimiter),
+        // Windows programs need SystemRoot.
+        ...(process.platform === "win32"
+          ? { SystemRoot: process.env.SystemRoot }
+          : {}),
         HOME: root,
         CODEX_HOME: join(root, "isolated"),
         SESH_INTEGRATOR_HOME: join(root, "runtime"),

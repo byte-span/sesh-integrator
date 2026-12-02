@@ -79,8 +79,10 @@ const registration = (
 
 async function program(directory: string, name: string, mode = 0o755) {
   await mkdir(directory, { recursive: true });
-  const file = join(directory, name);
-  await writeFile(file, "#!/bin/sh\n");
+  // Windows marks programs by a PATHEXT extension, not an executable bit.
+  const windowsProgram = process.platform === "win32" && mode & 0o111;
+  const file = join(directory, windowsProgram ? `${name}.CMD` : name);
+  await writeFile(file, windowsProgram ? "@exit /b 0\r\n" : "#!/bin/sh\n");
   await chmod(file, mode);
   return file;
 }

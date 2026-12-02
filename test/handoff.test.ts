@@ -13,12 +13,18 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { realpath } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { withGpgProgram } from "../src/handoff.js";
 import { runSetupWithCache } from "../src/cache.js";
 import { promoteByPullRequest } from "../src/pull-request.js";
+import {
+  posixMode,
+  prependPath,
+  realGitPath,
+  writeExitProgram,
+} from "./fake-program.js";
 
 interface Fixture {
   root: string;
@@ -60,10 +66,10 @@ describe.sequential("sesh-integrator repository workflow", () => {
       );
       const bin = join(fixture.root, "bin");
       await mkdir(bin);
-      await writeFile(
+      await writeExitProgram(
         join(bin, harness === "antigravity" ? "agy" : harness),
-        "#!/bin/sh\nprintf 'test harness 1.0\n'\n",
-        { mode: 0o755 },
+        0,
+        "test harness 1.0\n",
       );
       await updateConfig(fixture, (config) => {
         config.codexCommand = join(fixture.root, "no-codex");
@@ -79,7 +85,7 @@ describe.sequential("sesh-integrator repository workflow", () => {
         fixture,
         fixture.repo,
         ["doctor", "--harness", harness],
-        { PATH: `${bin}:${process.env.PATH}` },
+        { PATH: prependPath(bin) },
       );
       expect(result.code, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain("PASS  Workflow skill");
@@ -89,7 +95,7 @@ describe.sequential("sesh-integrator repository workflow", () => {
         fixture,
         fixture.repo,
         ["doctor", "--installed"],
-        { PATH: `${bin}:${process.env.PATH}` },
+        { PATH: prependPath(bin) },
       );
       expect(installed.code, installed.stdout + installed.stderr).toBe(0);
       expect(installed.stdout).toContain("Harness:");
@@ -2860,8 +2866,13 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
 
   it("does not attempt a source commit when the signing preflight fails", async () => {
     const fixture = await createFixture();
+    // Fails like /usr/bin/false, on every platform.
+    const failingGpg = await writeExitProgram(
+      join(fixture.root, "failing-gpg"),
+      1,
+    );
     await updateConfig(fixture, (config) => {
-      config.repositories[0].gpgProgram = "/usr/bin/false";
+      config.repositories[0].gpgProgram = failingGpg;
     });
     const worktree = await addWorktree(fixture, "failed-source-preflight");
     await runCliOk(fixture, worktree, [
@@ -2928,8 +2939,13 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
     commitFile(worktree, "retry.txt", "change\n", "source commit");
     git(fixture.repo, "config", "commit.gpgSign", "true");
     git(fixture.repo, "config", "user.signingkey", "TEST-SIGNING-KEY");
+    // Fails like /usr/bin/false, on every platform.
+    const failingGpg = await writeExitProgram(
+      join(fixture.root, "failing-gpg"),
+      1,
+    );
     await updateConfig(fixture, (config) => {
-      config.repositories[0].gpgProgram = "/usr/bin/false";
+      config.repositories[0].gpgProgram = failingGpg;
     });
 
     const targetBefore = git(fixture.repo, "rev-parse", "main");
@@ -2974,8 +2990,13 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
     );
     git(fixture.repo, "config", "commit.gpgSign", "true");
     git(fixture.repo, "config", "user.signingkey", "TEST-SIGNING-KEY");
+    // Fails like /usr/bin/false, on every platform.
+    const failingGpg = await writeExitProgram(
+      join(fixture.root, "failing-gpg"),
+      1,
+    );
     await updateConfig(fixture, (config) => {
-      config.repositories[0].gpgProgram = "/usr/bin/false";
+      config.repositories[0].gpgProgram = failingGpg;
     });
 
     const failed = await runCli(fixture, worktree, [
@@ -3131,9 +3152,9 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
     expect(
       await readFile(join(invocation.codexHome, "config.toml"), "utf8"),
     ).toBe('model = "test-model"\n');
-    expect((await stat(invocation.codexHome)).mode & 0o777).toBe(0o700);
+    expect(await posixMode(invocation.codexHome, 0o700)).toBe(0o700);
     expect(
-      (await stat(join(invocation.codexHome, "auth.json"))).mode & 0o777,
+      await posixMode(join(invocation.codexHome, "auth.json"), 0o600),
     ).toBe(0o600);
     expect(prompt).toContain("Started at:");
     expect(prompt).toContain("Ready at:");
@@ -4586,16 +4607,16 @@ if (args[0] === "push" && args.some((arg) => arg.includes("refs/heads/dev"))) {
   const countPath = process.env.FAKE_MOVING_COUNT;
   const count = Number(fs.existsSync(countPath) ? fs.readFileSync(countPath, "utf8") : "0") + 1;
   fs.writeFileSync(countPath, String(count));
-  spawnSync("/usr/bin/git", ["fetch", "origin", "dev"], { cwd: writer });
-  const synced = spawnSync("/usr/bin/git", ["merge", "--ff-only", "FETCH_HEAD"], { cwd: writer, stdio: "inherit" });
+  spawnSync(${JSON.stringify(realGitPath())}, ["fetch", "origin", "dev"], { cwd: writer });
+  const synced = spawnSync(${JSON.stringify(realGitPath())}, ["merge", "--ff-only", "FETCH_HEAD"], { cwd: writer, stdio: "inherit" });
   if (synced.status !== 0) process.exit(synced.status || 1);
   fs.writeFileSync(writer + "/movement-" + count + ".txt", String(count) + "\\n");
-  spawnSync("/usr/bin/git", ["add", "."], { cwd: writer });
-  spawnSync("/usr/bin/git", ["commit", "-m", "movement " + count], { cwd: writer });
-  const moved = spawnSync("/usr/bin/git", ["push", "origin", "dev"], { cwd: writer, stdio: "inherit" });
+  spawnSync(${JSON.stringify(realGitPath())}, ["add", "."], { cwd: writer });
+  spawnSync(${JSON.stringify(realGitPath())}, ["commit", "-m", "movement " + count], { cwd: writer });
+  const moved = spawnSync(${JSON.stringify(realGitPath())}, ["push", "origin", "dev"], { cwd: writer, stdio: "inherit" });
   if (moved.status !== 0) process.exit(moved.status || 1);
 }
-const result = spawnSync("/usr/bin/git", args, { cwd: process.cwd(), stdio: "inherit" });
+const result = spawnSync(${JSON.stringify(realGitPath())}, args, { cwd: process.cwd(), stdio: "inherit" });
 process.exit(result.status == null ? 1 : result.status);
 `,
   );
@@ -4603,7 +4624,7 @@ process.exit(result.status == null ? 1 : result.status);
   return {
     env: {
       ...baseEnv,
-      PATH: `${bin}:${baseEnv.PATH ?? process.env.PATH ?? ""}`,
+      PATH: [bin, baseEnv.PATH ?? process.env.PATH ?? ""].join(delimiter),
       FAKE_MOVING_WRITER: writer,
       FAKE_MOVING_COUNT: join(fixture.root, "moving-count"),
     },
@@ -4698,7 +4719,7 @@ async function createPermissionGit(
 const { readFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
-const result = spawnSync("/usr/bin/git", args, { cwd: process.cwd(), encoding: null });
+const result = spawnSync(${JSON.stringify(realGitPath())}, args, { cwd: process.cwd(), encoding: null });
 let stdout = result.stdout || Buffer.alloc(0);
 let stderr = result.stderr || Buffer.alloc(0);
 let code = result.status == null ? 1 : result.status;
@@ -4707,7 +4728,7 @@ const target = process.env.FAKE_GIT_PATH;
 const isStatus = args.includes("status") && args.includes("--porcelain=v1");
 const isWorktreeRaw = args[0] === "diff" && args.includes("--raw") && !args.includes("--cached");
 if (inaccessible && (isStatus || isWorktreeRaw)) {
-  const blob = spawnSync("/usr/bin/git", ["rev-parse", "HEAD:" + target], { cwd: process.cwd(), encoding: "utf8" }).stdout.trim();
+  const blob = spawnSync(${JSON.stringify(realGitPath())}, ["rev-parse", "HEAD:" + target], { cwd: process.cwd(), encoding: "utf8" }).stdout.trim();
   const sandboxStatusOmission = process.env.FAKE_GIT_MODE === "sandbox-status-omission";
   if (!sandboxStatusOmission || isWorktreeRaw) {
     const injected = isStatus
@@ -4729,7 +4750,7 @@ process.exit(code);
   return {
     state,
     env: {
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      PATH: prependPath(bin),
       FAKE_GIT_STATE: state,
       FAKE_GIT_PATH: path,
       FAKE_GIT_MODE: mode,
@@ -4787,7 +4808,7 @@ else process.exit(2);
   return {
     log,
     env: {
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      PATH: prependPath(bin),
       FAKE_GH_LOG: log,
       FAKE_GH_STATE: state,
     },

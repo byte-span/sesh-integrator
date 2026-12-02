@@ -573,6 +573,18 @@
       "device_requirement": ["every machine with seshx installed"],
       "doc": "docs/harnesses.md#skill-directories",
       "evidence": []
+    },
+    {
+      "id": "SI-032",
+      "title": "Run natively on Windows, not only inside WSL",
+      "status": "in_progress",
+      "order": 320,
+      "blocked_by": [],
+      "acceptance": "The whole test suite passes on the windows-latest job of the pull-request CI (Linux and macOS stay green). Child processes resolve .cmd/.exe programs and #! scripts on Windows and start with windowsHide, so no console windows flash. node scripts/install-cli.mjs installs seshx.cmd plus a Git Bash launcher on PATH and node scripts/install-harnesses.mjs installs the skill without a POSIX shell. Evidence: the passing CI run URL.",
+      "executor": "automated",
+      "device_requirement": [],
+      "doc": "docs/installation.md#install-from-source",
+      "evidence": []
     }
   ]
 }

@@ -10,7 +10,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
 const roots: string[] = [];
@@ -239,7 +239,10 @@ it("does not defer uninstall for abandoned sessions and keeps their records", as
     await readFile(join(f.home, ".codex/AGENTS.md"), "utf8").catch(() => ""),
   ).not.toContain("managed:start");
   expect(await readFile(path, "utf8")).toBe(before);
-  expect(f.git(f.repo, "worktree", "list")).toContain(s.worktreePath);
+  // Git prints Windows paths with forward slashes.
+  expect(f.git(f.repo, "worktree", "list").split("/").join(sep)).toContain(
+    s.worktreePath,
+  );
 });
 
 it("retries interrupted guidance receipts and ignores incomplete unpublished coordinator copies", async () => {

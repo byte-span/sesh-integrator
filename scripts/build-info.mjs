@@ -12,6 +12,7 @@ const git = (...args) => {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
   } catch {
     return undefined;
