@@ -130,6 +130,7 @@ describe("vitest worker bound", () => {
     );
     expect(derived.test.setupFiles).toEqual([
       "./test/canonical-tmpdir.ts",
+      "./test/git-config-isolation.ts",
       "./test/queue-isolation.ts",
       "./test/skill-isolation.ts",
     ]);
