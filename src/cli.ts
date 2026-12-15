@@ -686,7 +686,7 @@ Usage:
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]
   seshx guidance cloud-sandbox
-  seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]
+  seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --full-validations <unlimited|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]
   seshx status [--session <session-id>]
   seshx status --session <session-id> --json
   seshx policy check --file <path> [--repository <owner/name>]
