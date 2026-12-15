@@ -1,5 +1,11 @@
 import { availableParallelism } from "node:os";
-import { queueCapacity, queueRoot, queueSettings } from "./build-queue.js";
+import {
+  fullValidationCapacity,
+  fullValidationSetting,
+  queueCapacity,
+  queueRoot,
+  queueSettings,
+} from "./build-queue.js";
 
 /** Environment variable that overrides the derived test worker count. */
 export const testWorkersVariable = "SESH_VITEST_MAX_WORKERS";
@@ -56,6 +62,19 @@ export async function resolveTestWorkers(
   } catch {
     concurrency = estimate;
     source = `unreadable build queue settings; resource-aware estimate ${estimate}`;
+  }
+  // Full validations take turns machine-wide, so fewer test suites than slots
+  // overlap. An unreadable turn setting keeps the slot-based bound.
+  try {
+    const turns = fullValidationCapacity(
+      (await fullValidationSetting(queueRoot())).limit,
+    );
+    if (turns < concurrency) {
+      concurrency = turns;
+      source += `; full validations ${turns} at a time`;
+    }
+  } catch {
+    // Keep the slot-based bound.
   }
   return {
     maxWorkers: boundedWorkers(cpus, concurrency),

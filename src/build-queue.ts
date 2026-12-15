@@ -34,6 +34,22 @@ export interface QueueEntry {
 export interface QueueLease {
   root: string;
   entry: QueueEntry;
+  /** Set for a full-validation turn (`heavy/`); absent for a command slot. */
+  lane?: "heavy";
+}
+/**
+ * How many full source/integration validations may run at once on this
+ * machine. Kept in `heavy.json`, not `config.json`: older coordinators reject
+ * unknown `config.json` keys and would stop admitting work.
+ */
+export type FullValidationLimit = number | "unlimited";
+export const defaultFullValidations: FullValidationLimit = 1;
+/** What a waiting validation reports while another one holds the turn. */
+export interface ValidationTurnWait {
+  /** 1-based place among waiting validations. */
+  position: number;
+  capacity: number | "unlimited";
+  holders: QueueEntry[];
 }
 /**
  * A lightweight command running without a slot (bypassBuildQueue). Kept in
@@ -132,6 +148,36 @@ async function loadQueueSettings(
     );
   return { settings: settings as QueueSettings, explicit: true };
 }
+export async function fullValidationSetting(
+  root = queueRoot(),
+): Promise<{ limit: FullValidationLimit; explicit: boolean }> {
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(join(root, "heavy.json"), "utf8"));
+  } catch (error) {
+    if (code(error) === "ENOENT")
+      return { limit: defaultFullValidations, explicit: false };
+    throw error;
+  }
+  const limit = (value as { fullValidations?: unknown } | null)
+    ?.fullValidations;
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).some((key) => key !== "fullValidations") ||
+    !(
+      limit === "unlimited" ||
+      (Number.isSafeInteger(limit) && Number(limit) >= 1 && Number(limit) <= 64)
+    )
+  )
+    throw new Error(
+      `Invalid build queue setting: ${join(root, "heavy.json")}. Use fullValidations "unlimited" or 1–64.`,
+    );
+  return { limit: limit as FullValidationLimit, explicit: true };
+}
+export function fullValidationCapacity(limit: FullValidationLimit): number {
+  return limit === "unlimited" ? Infinity : limit;
+}
 // Memory uses the lower of OS total memory and Node's process constraint.
 function autoInputs(): { cpus: number; memoryBytes: number } {
   const constrained = process.constrainedMemory?.() || Infinity;
@@ -157,10 +203,13 @@ export function ownerAlive(
     return code(error) !== "ESRCH";
   }
 }
-export async function queueEntries(root = queueRoot()): Promise<QueueEntry[]> {
+export async function queueEntries(
+  root = queueRoot(),
+  dir: "entries" | "heavy" = "entries",
+): Promise<QueueEntry[]> {
   let names: string[];
   try {
-    names = await readdir(join(root, "entries"));
+    names = await readdir(join(root, dir));
   } catch (error) {
     if (code(error) === "ENOENT") return [];
     throw error;
@@ -169,7 +218,7 @@ export async function queueEntries(root = queueRoot()): Promise<QueueEntry[]> {
   for (const name of names.filter((name) => name.endsWith(".json"))) {
     let value: unknown;
     try {
-      value = JSON.parse(await readFile(join(root, "entries", name), "utf8"));
+      value = JSON.parse(await readFile(join(root, dir, name), "utf8"));
     } catch (error) {
       if (code(error) === "ENOENT") continue;
       throw new Error(
@@ -211,8 +260,12 @@ async function atomicJson(path: string, value: unknown): Promise<void> {
   });
   await replaceFile(temporary, path);
 }
-function entryPath(root: string, id: string): string {
-  return join(root, "entries", `${id}.json`);
+function entryPath(
+  root: string,
+  id: string,
+  dir: "entries" | "heavy" = "entries",
+): string {
+  return join(root, dir, `${id}.json`);
 }
 
 // Ports depend only on the canonical root so every participant agrees. Current
@@ -493,8 +546,9 @@ export async function acquireBuildSlot(
   }
 }
 export async function releaseBuildSlot(lease: QueueLease): Promise<void> {
+  const dir = lease.lane ?? "entries";
   await gate(lease.root, async () => {
-    const current = (await queueEntries(lease.root)).find(
+    const current = (await queueEntries(lease.root, dir)).find(
       (e) => e.id === lease.entry.id,
     );
     if (
@@ -505,8 +559,140 @@ export async function releaseBuildSlot(lease: QueueLease): Promise<void> {
       throw new Error(
         `Build queue ownership changed; preserving ${lease.entry.id}`,
       );
-    await unlink(entryPath(lease.root, lease.entry.id));
+    await unlink(entryPath(lease.root, lease.entry.id, dir));
   });
+}
+/** Who holds the full-validation turn, for messages and progress. */
+export function describeTurnHolders(holders: QueueEntry[]): string {
+  const plain = stripVTControlCharacters;
+  return holders.length
+    ? holders
+        .map((e) => `${plain(e.label)} [${plain(e.sessionId)}, pid ${e.pid}]`)
+        .join("; ")
+    : "nobody (admitting)";
+}
+/**
+ * Take this machine's turn for a full source/integration validation run. Turns
+ * are a separate lane (`heavy/`) on top of the command slots: the holder's
+ * commands still take ordinary slots, so lighter commands (setup, lightweight
+ * tiers, post-checks) keep sharing those slots and are never serialized here.
+ *
+ * A turn holds no processes itself; its commands' slots do. So a dead owner's
+ * turn is released at once, while any of its still-running slots keep blocking
+ * admission until confirmed recovery. The no-progress deadline restarts when a
+ * holder finishes, this request moves up, or a holder's commands start or
+ * finish, so a validation that keeps moving never times out its waiters.
+ */
+export async function acquireValidationTurn(
+  cwd: string,
+  label: string,
+  sessionId: string,
+  signal: AbortSignal,
+  onWait?: (wait: ValidationTurnWait) => void,
+): Promise<QueueLease> {
+  const root = queueRoot();
+  const settings = await queueSettings(root);
+  await mkdir(join(root, "heavy"), { recursive: true, mode: 0o700 });
+  const entry: QueueEntry = {
+    version: 1,
+    id: randomUUID(),
+    pid: process.pid,
+    hostname: hostname(),
+    sessionId,
+    cwd,
+    label,
+    state: "waiting",
+    queuedAt: new Date().toISOString(),
+  };
+  const lease: QueueLease = { root, entry, lane: "heavy" };
+  let registered = false;
+  const waitMs = settings.waitSeconds * 1000;
+  let deadline = Date.now() + waitMs;
+  let seen = new Set<string>();
+  let lastPosition = Infinity;
+  let announced = "";
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const result = await gate(
+        root,
+        async () => {
+          if (!registered) {
+            await atomicJson(entryPath(root, entry.id, "heavy"), entry);
+            registered = true;
+          }
+          const entries = await queueEntries(root, "heavy");
+          for (const e of entries)
+            if (!ownerAlive(e))
+              await unlink(entryPath(root, e.id, "heavy")).catch(
+                () => undefined,
+              );
+          const active = entries.filter(ownerAlive);
+          const holders = active.filter((e) => e.state === "running");
+          const waiting = active.filter((e) => e.state === "waiting");
+          const limit = fullValidationCapacity(
+            (await fullValidationSetting(root)).limit,
+          );
+          const position = waiting.findIndex((e) => e.id === entry.id);
+          if (position < 0)
+            throw new Error(`Validation turn ownership lost: ${entry.id}`);
+          const slots = (await queueEntries(root)).filter((slot) =>
+            holders.some(
+              (h) => h.pid === slot.pid && h.hostname === slot.hostname,
+            ),
+          );
+          const current = new Set([
+            ...holders.map((h) => h.id),
+            ...slots.map((s) => `${s.id}:${s.state}`),
+          ]);
+          const progressed =
+            position < lastPosition || [...seen].some((id) => !current.has(id));
+          seen = current;
+          lastPosition = position;
+          const capacity: ValidationTurnWait["capacity"] =
+            limit === Infinity ? "unlimited" : limit;
+          if (position < limit - holders.length) {
+            entry.state = "running";
+            entry.startedAt = new Date().toISOString();
+            await atomicJson(entryPath(root, entry.id, "heavy"), entry);
+            return {
+              admitted: true,
+              progressed,
+              wait: { position: position + 1, capacity, holders },
+              message: `Validation turn started (${holders.length + 1}/${capacity} full validations): ${label} [${sessionId}]`,
+            };
+          }
+          return {
+            admitted: false,
+            progressed,
+            wait: { position: position + 1, capacity, holders },
+            message: `Validation turn waiting (#${position + 1}, ${holders.length}/${capacity} full validations running; held by ${describeTurnHolders(holders)}): ${label} [${sessionId}]`,
+          };
+        },
+        signal,
+      );
+      if (result.message !== announced) {
+        process.stdout.write(result.message + "\n");
+        announced = result.message;
+      }
+      if (result.admitted) return lease;
+      onWait?.(result.wait);
+      if (result.progressed) deadline = Date.now() + waitMs;
+      else if (Date.now() >= deadline)
+        throw new Error(
+          `Timed out after ${settings.waitSeconds}s waiting for a full validation turn without progress (#${result.wait.position}; held by ${describeTurnHolders(result.wait.holders)}): no validation finished, none of its commands started or finished, and this request did not move up. Run seshx queue status to inspect them; raise the limit with seshx queue configure --wait-seconds <1-86400>. Queue: ${root}`,
+        );
+      await delay(250, undefined, { signal });
+    }
+  } catch (error) {
+    if (!registered) throw error;
+    return withCleanup(
+      async () => {
+        throw error;
+      },
+      () => releaseBuildSlot(lease),
+    );
+  }
 }
 function bypassPath(root: string, id: string): string {
   return join(root, "bypassed", `${id}.json`);
@@ -621,9 +807,23 @@ export async function printBuildQueue(): Promise<void> {
     const { cpus, memoryBytes } = autoInputs();
     concurrency = `${queueCapacity(settings)} (auto, ${source}: resource-aware limit for ${cpus} CPU threads and ${(memoryBytes / 1024 ** 3).toFixed(1)} GiB memory)`;
   } else concurrency = `${settings.concurrency} (${source})`;
+  const heavy = await fullValidationSetting(root);
+  const turns = await queueEntries(root, "heavy");
+  const heavySource = heavy.explicit
+    ? `machine setting, ${join(root, "heavy.json")}`
+    : "default";
+  const fullValidations =
+    heavy.limit === "unlimited"
+      ? `unlimited (no turn-taking; ${heavySource})`
+      : `${heavy.limit} at a time (${heavySource})`;
   process.stdout.write(
-    `Build queue: ${root}\n  concurrency: ${concurrency}\n  wait: ${settings.waitSeconds}s without progress (${source})\n  settings: ${explicit ? join(root, "config.json") : "built-in defaults (no config.json)"}\n`,
+    `Build queue: ${root}\n  concurrency: ${concurrency}\n  full validations: ${fullValidations}\n  wait: ${settings.waitSeconds}s without progress (${source})\n  settings: ${explicit ? join(root, "config.json") : "built-in defaults (no config.json)"}\n`,
   );
+  // A turn holds no processes; its commands appear below as slot entries.
+  for (const turn of turns)
+    process.stdout.write(
+      `  ${turn.id} validation turn ${turn.state === "running" ? "held" : "waiting"}${ownerAlive(turn) ? "" : " (owner exited; released at the next admission)"}: ${stripVTControlCharacters(turn.label)}; session ${stripVTControlCharacters(turn.sessionId)}; pid ${turn.pid}; ${stripVTControlCharacters(turn.cwd)}\n`,
+    );
   for (const entry of entries)
     process.stdout.write(
       `  ${entry.id} ${entry.state}${ownerAlive(entry) ? "" : entry.state === "running" ? ` (orphaned; after confirming its workload stopped: seshx queue recover ${entry.id} --confirmed-stopped)` : " (orphaned; inspect before recovery)"}: ${stripVTControlCharacters(entry.label)}; session ${stripVTControlCharacters(entry.sessionId)}; pid ${entry.pid}; ${stripVTControlCharacters(entry.cwd)}\n`,
@@ -637,13 +837,34 @@ export async function printBuildQueue(): Promise<void> {
     );
   if (!entries.length)
     process.stdout.write(
-      bypasses.length ? "  no queue slots in use\n" : "  idle\n",
+      bypasses.length || turns.length
+        ? "  no queue slots in use\n"
+        : "  idle\n",
     );
 }
 export async function queueCommand(args: string[]): Promise<void> {
   if (!args.length || (args.length === 1 && args[0] === "status"))
     return printBuildQueue();
   const root = queueRoot();
+  if (
+    args[0] === "configure" &&
+    args.length === 3 &&
+    args[1] === "--full-validations"
+  ) {
+    const value: FullValidationLimit =
+      args[2] === "unlimited" ? "unlimited" : Number(args[2]);
+    if (
+      typeof value === "number" &&
+      (!/^\d+$/.test(args[2]!) || value < 1 || value > 64)
+    )
+      throw new Error(
+        "Invalid build queue setting: --full-validations takes 1–64 or unlimited.",
+      );
+    await gate(root, () =>
+      atomicJson(join(root, "heavy.json"), { fullValidations: value }),
+    );
+    return printBuildQueue();
+  }
   if (
     args[0] === "configure" &&
     args.length === 3 &&
@@ -688,7 +909,7 @@ export async function queueCommand(args: string[]): Promise<void> {
     return;
   }
   throw new Error(
-    "Usage: seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]",
+    "Usage: seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --full-validations <unlimited|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]",
   );
 }
 function code(error: unknown): string | undefined {

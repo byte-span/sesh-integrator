@@ -3,8 +3,9 @@
 Integrator-launched setup, inferred preparation, source validation, integration
 validation, and post-integration commands share one local queue per user account
 and host. Parallel validation groups still run all their checks, subject to the
-shared capacity. Commands with named resources acquire those resources before
-joining the queue. Git operations and agent work do not consume a slot.
+shared capacity. Full validation runs also
+[take turns](#full-validation-turns), one at a time by default. Commands with
+named resources acquire those resources before joining the queue. Git operations and agent work do not consume a slot.
 Validation tiers and setup commands explicitly marked
 [lightweight](#lightweight-commands) run without a slot.
 
@@ -22,6 +23,7 @@ seshx queue status                          # effective settings and entries
 seshx queue configure --concurrency auto    # resource-aware limit (default)
 seshx queue configure --concurrency 2       # fixed limit, 1–64
 seshx queue configure --concurrency unlimited
+seshx queue configure --full-validations 1  # full validations at once (default 1)
 seshx queue configure --wait-seconds 1800   # time allowed without progress
 ```
 
@@ -98,11 +100,62 @@ default was `unlimited` keep scheduling without a limit on a machine with no
 it. Coordinators predating `unlimited` cannot read that explicit setting; finish
 their sessions before writing it to a shared configuration.
 
+The [full-validation limit](#full-validation-turns) lives in `heavy.json` beside
+`config.json`, as `{"fullValidations": 1}` (1–64 or `"unlimited"`). It is a
+separate file because older coordinators reject unknown `config.json` keys.
+`configure --full-validations` writes only that file; the other options never
+change it. An invalid `heavy.json` stops full validations with an error.
+
 For isolated tests or an alternative **local** location, set
 `SESH_BUILD_QUEUE_HOME` consistently for every participating process. A different
 path is a separate queue. Do not use a network share. POSIX shells use
 `export SESH_BUILD_QUEUE_HOME=/local/path`; PowerShell uses
 `$env:SESH_BUILD_QUEUE_HOME = 'C:\local\path'`.
+
+## Full validation turns
+
+`auto` can admit several commands at once (3 on the Mac worker; 4 on a
+16-thread, 31.4 GiB Windows worker). Each full test suite already sizes its own
+workers to most of the machine, so two suites in parallel time each other out:
+on 2026-12-15 two tickets validated together on a 3-slot Mac and both failed
+with `Test timed out in 5000ms`, then passed alone.
+
+So a full source or integration validation run takes this machine's **turn**
+before its commands start, and by default only one run holds it at a time.
+Inside its turn the run's commands still take ordinary slots, so its parallel
+groups keep running in parallel. Coding agents keep working side by side; only
+the validations wait.
+
+**Not serialized:** setup commands, [lightweight](#lightweight-commands) tiers,
+fully cached or reused plans, and post-integration checks. They keep sharing
+the slots and never wait for a turn. Batches, integration validation and
+recovery revalidation are full validations and take a turn.
+
+**Setting.** `seshx queue configure --full-validations <1-64|unlimited>`;
+`unlimited` turns turn-taking off. `queue status` shows it as
+`full validations: 1 at a time (default)` or `(machine setting, <path>)`, and
+lists each turn as `validation turn held` or `validation turn waiting` with its
+session, PID and worktree. A turn holds no processes; its commands appear as
+ordinary slot entries.
+
+**Waiting.** A waiting run prints, for example,
+`Validation turn waiting (#1, 1/1 full validations running; held by source validation [<session>, pid 4242]): source validation [<other session>]`,
+and each of its pending steps in `seshx progress` shows
+`waiting for full validation turn (#1 in line, 1/1 running; held by ...)`,
+rewritten at least every 15 seconds. Pending steps are never marked as making
+no progress. The `waitSeconds` deadline restarts whenever a holder finishes,
+this run moves up, or one of the holder's commands starts or finishes, so a
+moving validation never times out its waiters. A single holder command that
+runs longer than `waitSeconds` without finishing can, as with slots; raise
+`--wait-seconds` on machines with very long suites.
+
+**Cancellation and recovery.** Ctrl+C or SIGTERM removes a waiting turn at once
+and releases a held one after its commands stop. A dead owner's turn is released
+at the next admission: its still-running commands keep their slots, which block
+new commands until the normal [orphan recovery](#cancellation-and-recovery).
+
+**Older pinned coordinators** do not read `heavy.json` or take turns; their
+validations only use slots.
 
 ## Lightweight commands
 
@@ -262,11 +315,13 @@ worker per CPU. Two such runs at once oversubscribe the machine. This
 repository's `vitest.config.ts` therefore bounds Vitest's `maxWorkers`:
 
 ```text
-maxWorkers = max(1, floor((available CPUs - 1) / effective queue concurrency))
+maxWorkers = max(1, floor((available CPUs - 1) / min(queue concurrency, full validations)))
 ```
 
-On a 16-thread host with concurrency `2`, each run uses 7 workers instead
-of 15. A single slot (`--concurrency 1`) keeps Vitest's own default. An
+With the default of one [full validation at a time](#full-validation-turns),
+each run keeps Vitest's own default (15 workers on 16 threads). With
+`--full-validations 2` and concurrency `2`, each run uses 7. Post-integration
+checks and directly launched runs can still overlap a validation. An
 `unlimited` or unreadable queue setting divides by the resource-aware `auto` estimate,
 because any number of runs may then overlap. The config only reads queue
 settings; it never joins the queue. Each run prints the bound it chose, for

@@ -14,6 +14,11 @@ beforeEach(async () => {
     join(root, "config.json"),
     JSON.stringify({ concurrency: 2, waitSeconds: 30 }),
   );
+  // They also run concurrent validations; turn-taking tests remove this.
+  await writeFile(
+    join(root, "heavy.json"),
+    JSON.stringify({ fullValidations: "unlimited" }),
+  );
 });
 afterEach(async () => {
   if (previous === undefined) delete process.env.SESH_BUILD_QUEUE_HOME;

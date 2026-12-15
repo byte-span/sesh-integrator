@@ -5,6 +5,12 @@ import {
   QueueCancellation,
   QueueOwnershipUncertain,
 } from "./queued-process.js";
+import {
+  acquireValidationTurn,
+  describeTurnHolders,
+  releaseBuildSlot,
+  type QueueLease,
+} from "./build-queue.js";
 import { ExecutionOperationError, spawnFailure } from "./execution-error.js";
 import { withCleanup, LockCleanupError } from "./file-lock.js";
 import { spawn } from "node:child_process";
@@ -197,73 +203,120 @@ export async function runValidation(
         },
       ),
     );
-    if (
-      commands.some((step) => {
-        const group =
-          Array.isArray(step) || "command" in step ? [step] : step.parallel;
-        return group.some(
-          (entry) =>
-            !skipped(commandFingerprint(validationCommandValue(entry))),
-        );
-      })
-    ) {
-      await runValidationPreparation(cwd);
-    }
-    let cacheHits = 0;
-    let executed = 0;
-    const sourceReused: Command[] = [];
-    for (const [index, step] of commands.entries()) {
+    const uncached = commands.some((step) => {
       const group =
         Array.isArray(step) || "command" in step ? [step] : step.parallel;
-      const handles = new Map(
-        group.map((entry, position) => [entry, planned[index]![position]]),
+      return group.some(
+        (entry) => !skipped(commandFingerprint(validationCommandValue(entry))),
       );
-      const runnable = group.filter((entry) => {
-        const command = validationCommandValue(entry);
-        const fingerprint = commandFingerprint(command);
-        if (options.cachedFingerprints?.has(fingerprint)) {
-          process.stdout.write(
-            `Using cached validation: ${command.join(" ")}\n`,
-          );
-          cacheHits += 1;
-          return false;
-        }
-        if (options.sourceReuse?.fingerprints.has(fingerprint)) {
-          process.stdout.write(
-            `Reusing source validation: ${command.join(" ")} (${options.sourceReuse.reason})\n`,
-          );
-          sourceReused.push(command);
-          return false;
-        }
-        return true;
-      });
-      const outcomes = await Promise.allSettled(
-        runnable.map(async (entry) => {
-          const command = validationCommandValue(entry);
-          process.stdout.write(`Running validation: ${command.join(" ")}\n`);
-          await runValidationCommand(entry, cwd, {
-            ...options,
+    });
+    // A full (queued) validation run takes this machine's validation turn, so
+    // full suites run one after another instead of timing each other out.
+    // Lightweight tiers and fully cached plans do not.
+    const turn =
+      uncached && options.queueBypass === undefined
+        ? await takeValidationTurn(
+            cwd,
+            label,
+            options.sessionId ?? `process-${process.pid}`,
             signal,
-            progress: handles.get(entry),
-          });
-          return { command };
-        }),
-      );
-      const failed = outcomes.find((result) => result.status === "rejected");
-      if (failed?.status === "rejected") throw failed.reason;
-      const results = outcomes.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value] : [],
-      );
-      executed += results.length;
-      for (const { command } of results) {
-        await options.onCommandSuccess?.(command, commandFingerprint(command));
+            // Reused steps are already passed; waiting() ignores them.
+            planned.flat().filter((step) => step !== undefined),
+          )
+        : undefined;
+    return turn
+      ? withCleanup(
+          () => runPlan(),
+          () => releaseBuildSlot(turn),
+          "Validation turn cleanup",
+        )
+      : runPlan();
+
+    async function runPlan() {
+      if (uncached) await runValidationPreparation(cwd);
+      let cacheHits = 0;
+      let executed = 0;
+      const sourceReused: Command[] = [];
+      for (const [index, step] of commands.entries()) {
+        const group =
+          Array.isArray(step) || "command" in step ? [step] : step.parallel;
+        const handles = new Map(
+          group.map((entry, position) => [entry, planned[index]![position]]),
+        );
+        const runnable = group.filter((entry) => {
+          const command = validationCommandValue(entry);
+          const fingerprint = commandFingerprint(command);
+          if (options.cachedFingerprints?.has(fingerprint)) {
+            process.stdout.write(
+              `Using cached validation: ${command.join(" ")}\n`,
+            );
+            cacheHits += 1;
+            return false;
+          }
+          if (options.sourceReuse?.fingerprints.has(fingerprint)) {
+            process.stdout.write(
+              `Reusing source validation: ${command.join(" ")} (${options.sourceReuse.reason})\n`,
+            );
+            sourceReused.push(command);
+            return false;
+          }
+          return true;
+        });
+        const outcomes = await Promise.allSettled(
+          runnable.map(async (entry) => {
+            const command = validationCommandValue(entry);
+            process.stdout.write(`Running validation: ${command.join(" ")}\n`);
+            await runValidationCommand(entry, cwd, {
+              ...options,
+              signal,
+              progress: handles.get(entry),
+            });
+            return { command };
+          }),
+        );
+        const failed = outcomes.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") throw failed.reason;
+        const results = outcomes.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
+        );
+        executed += results.length;
+        for (const { command } of results) {
+          await options.onCommandSuccess?.(
+            command,
+            commandFingerprint(command),
+          );
+        }
       }
+      return {
+        cacheHits,
+        executed,
+        ...(sourceReused.length > 0 ? { sourceReused } : {}),
+      };
     }
-    return {
-      cacheHits,
-      executed,
-      ...(sourceReused.length > 0 ? { sourceReused } : {}),
-    };
+  });
+}
+
+/**
+ * Wait for this machine's full-validation turn, keeping every pending step's
+ * progress record current with its place and who holds the turn. Pending
+ * steps are never marked as stalled; the record is refreshed while waiting.
+ */
+async function takeValidationTurn(
+  cwd: string,
+  label: string,
+  sessionId: string,
+  signal: AbortSignal,
+  steps: StepHandle[],
+): Promise<QueueLease> {
+  let reported = "";
+  let reportedAt = 0;
+  return acquireValidationTurn(cwd, label, sessionId, signal, (wait) => {
+    const reason = `full validation turn (#${wait.position} in line, ${wait.holders.length}/${wait.capacity} running; held by ${describeTurnHolders(wait.holders)})`;
+    // Rewrite at least every 15 s so readers see a live, moving wait.
+    if (reason === reported && Date.now() - reportedAt < 15_000) return;
+    reported = reason;
+    reportedAt = Date.now();
+    for (const step of steps) step.waiting(reason);
   });
 }
 
