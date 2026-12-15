@@ -29,6 +29,7 @@ import type {
 } from "./types.js";
 import { validationCommandValue } from "./validation.js";
 import { planProgressStep, type StepHandle } from "./progress.js";
+import { redactSecrets } from "./redaction.js";
 import {
   captureValidationOutput,
   describeQueueLoad,
@@ -460,12 +461,26 @@ export async function runRequiredCommands(
         steps[index],
       );
       if (result.code !== 0) {
+        const tail = outputTail(result.stderr || result.stdout);
         throw new Error(
-          `${capitalize(label)} failed (${result.code}): ${[command, ...args].join(" ")}`,
+          `${capitalize(label)} failed (${result.code}): ${[command, ...args].join(" ")}${tail ? `\n${tail}` : ""}`,
         );
       }
     }
   });
+}
+
+/** The last few output lines, redacted, so a failure names its own cause. */
+function outputTail(text: string, lines = 5): string {
+  return redactSecrets(
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim())
+      .slice(-lines)
+      .map((line) => `  ${line.slice(0, 300)}`)
+      .join("\n"),
+  );
 }
 
 function capitalize(value: string): string {
