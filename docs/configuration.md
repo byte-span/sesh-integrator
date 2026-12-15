@@ -301,6 +301,22 @@ Conflicts are preserved for `seshx resume`; validation failures,
 ambiguous ancestry, and continued remote movement stop safely. The fetched
 commit and attempt count are persisted so interrupted recovery is resumable.
 
+Recovery replays in the shared integration worktree only when that worktree is
+exactly clean at the session's validated commit. Otherwise, for example while
+it holds another session's unfinished merge, the session replays in its own
+detached worktree under `recovery-worktrees/<session-id>/`: its local-target
+recovery worktree when that is still clean at the validated commit, or a new
+`remote-*` worktree created there. The shared worktree and any merge in it are
+never reset, cleaned or aborted, and the staging branch is advanced only when
+no worktree has it checked out; otherwise it fast-forwards to the promoted
+target at the next integration.
+
+A session that stopped with "Integration worktree is not in the exact clean
+validated state ...; refusing remote recovery" under an older coordinator keeps
+its validated work. Install a coordinator with this behavior, then run
+`seshx resume --session <session-id>` with it from the session's source
+worktree. Nothing in the shared worktree needs to change first.
+
 The shared target is fetched while holding the repository integration lock,
 immediately before the integration baseline is recorded. A normal remote
 fast-forward is incorporated into that baseline. If the remote moves again,
