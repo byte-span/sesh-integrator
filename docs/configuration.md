@@ -997,9 +997,16 @@ configuration. See [build queue defaults, recovery, and limits](build-queue.md#d
 Directly launched builds remain outside the queue. Repository tiers and setup
 marked [lightweight](#lightweight-tiers-and-setup) skip it by explicit opt-in.
 
+Full source and integration validations also take turns machine-wide: by
+default one runs at a time, while setup, lightweight tiers and post-integration
+checks keep sharing the command slots. Change it with
+`seshx queue configure --full-validations <1-64|unlimited>`; see
+[full validation turns](build-queue.md#full-validation-turns).
+
 The queue limits how many commands run, not how many workers each command
 starts. This repository's Vitest config divides the available CPUs by the
-effective queue concurrency to bound `maxWorkers` (7 per run with concurrency
-`2` on 16 threads). Override it with `SESH_VITEST_MAX_WORKERS=<1-1024>`; see
+smaller of the effective queue concurrency and the full-validation limit to
+bound `maxWorkers` (15 per run with the default one full validation at a time
+on 16 threads, 7 with two). Override it with `SESH_VITEST_MAX_WORKERS=<1-1024>`; see
 [test workers](build-queue.md#test-workers). Configure equivalent limits in
 other repositories' test runners.
