@@ -421,8 +421,16 @@ unavailable. Direct-integration merge commits are signed when the effective
 
 Auto-configured setup is `advisory` during `begin`: failure prints a warning but
 does not block branch or session creation. Explicit `--setup-command` setup is
-`required` and still blocks `begin` on failure. Integration normally requires
-successful setup before its selected validation commands. The workflow skill
+`required` and still blocks `begin` on failure. The session records whether
+setup succeeded and for which `package.json` and lockfiles. Before validating,
+`seshx validate` reruns the setup commands once, through the build queue, when
+that install failed, never completed (no `node_modules`) or the manifest or
+lockfile changed since; a healthy install is not rerun. Integration runs setup
+in its own worktree and retries a failed setup once. When the retry fails too,
+the command stops before validating with `Dependency install failed twice`,
+the install command, its exit code and its last output lines; fix the install
+and rerun the same command. The completion summary reports a retry as
+`Dependency install: retried before validation`. The workflow skill
 commits the focused change, then runs `seshx validate` against that exact
 commit. After the staging branch advances, the CLI promotes the validated
 commit and runs `postIntegrationCommands` from the clean worktree checking out

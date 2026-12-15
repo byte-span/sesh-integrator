@@ -49,6 +49,9 @@ export function writeCompletionSummary(session: Session): void {
       `  Source integration: ${session.status}\n` +
       `  Pull request: ${session.pullRequestUrl ?? "None"}\n` +
       `  External rollout: ${formatRolloutDisposition(session.rolloutDisposition)}\n` +
+      (session.setup?.retry
+        ? `  Dependency install: retried before validation at ${session.setup.retry.at} (${session.setup.retry.reason}); retry ${session.setup.retry.state}\n`
+        : "") +
       (session.adoption
         ? `  Adopted validation files: ${describeValidationFiles(session.adoption.validationFiles ?? [])}\n`
         : "") +

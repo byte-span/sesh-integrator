@@ -258,6 +258,22 @@ export interface LocalTargetRecovery {
  * Validation that ran there is never trusted; the session's own local
  * `validate` and integration checks decide.
  */
+/** Whether the source worktree's setup commands last succeeded, and for which inputs. */
+export interface SessionSetup {
+  state: "succeeded" | "failed";
+  /** Digest of package.json and lockfiles the setup ran against, when present. */
+  inputs?: string;
+  recordedAt: string;
+  /** Failure message (command, exit code and output tail) when state is failed. */
+  error?: string;
+  /** Set when validate or integrate reran setup before validating. */
+  retry?: {
+    reason: string;
+    at: string;
+    state: "succeeded" | "failed";
+  };
+}
+
 export interface SessionAdoption {
   remote: string;
   branch: string;
@@ -350,6 +366,8 @@ export interface Session {
   delivery?: SessionDelivery;
   /** Provenance recorded by `seshx adopt`; absent for ordinary sessions. */
   adoption?: SessionAdoption;
+  /** Outcome of the source worktree's setup commands (dependency install). */
+  setup?: SessionSetup;
   readyCommit?: string;
   readyAt?: string;
   completionSummary?: string;
