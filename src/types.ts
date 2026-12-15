@@ -389,6 +389,12 @@ export interface Session {
   pullRequestUrl?: string;
   remotePromotedAt?: string;
   remoteRecoveryCommit?: string;
+  /**
+   * Session-owned detached worktree replaying the validated commit on a moved
+   * remote target, used when the shared integration worktree is not exactly
+   * clean at that commit. Absent when the shared worktree was used.
+   */
+  remoteRecoveryWorktree?: string;
   remoteRecoveryBaseline?: string;
   remoteRecoveryAttempts?: number;
   recoveryPhase?:

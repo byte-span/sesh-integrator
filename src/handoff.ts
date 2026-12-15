@@ -1671,13 +1671,25 @@ export async function resumeCommand(
       writeCompletionSummary(session);
       return session;
     }
-    integrationWorktree = await reconstructRecoveryWorktree(
-      repository,
-      session,
-      session.awaitingConflictResolution
-        ? legacyIntegrationWorktree
-        : undefined,
-    );
+    // Remote phases never rebuild the staging merge: a pull-request resume
+    // only needs the promoted commit, and a remote replay continues in the
+    // worktree that holds it (session-owned, or the shared one for sessions
+    // recorded before remote recovery could use its own worktree).
+    if (session.recoveryPhase === "remote_promotion")
+      integrationWorktree =
+        session.remoteRecoveryWorktree ??
+        join(
+          (await worktreePaths(repository.path)).worktrees,
+          session.repositoryId,
+        );
+    else if (session.recoveryPhase !== "pull_request")
+      integrationWorktree = await reconstructRecoveryWorktree(
+        repository,
+        session,
+        session.awaitingConflictResolution
+          ? legacyIntegrationWorktree
+          : undefined,
+      );
     await writeSession(session);
     if (session.recoveryPhase === "pull_request") {
       await completePullRequestPromotion(repository, session);
@@ -2538,35 +2550,105 @@ async function completePullRequestPromotion(
   await writeSession(session);
 }
 
+/** True when `path` is a worktree of this repository, exactly clean at `commit`. */
+async function isExactCleanWorktree(
+  repository: RepositoryConfig,
+  path: string,
+  commit: string,
+  branch: string | null,
+): Promise<boolean> {
+  if (!(await pathExists(path))) return false;
+  const context = await inspectGit(path);
+  return (
+    context.gitCommonDir === repository.gitCommonDir &&
+    context.branch === branch &&
+    context.head === commit &&
+    !(await hasMergeInProgress(path)) &&
+    (await isClean(path))
+  );
+}
+
+/**
+ * Chooses where to replay a validated commit on a moved remote target. The
+ * shared integration worktree is used only when it is exactly clean at the
+ * validated commit; it may hold another session's unfinished merge, which is
+ * never reset, cleaned or aborted. Otherwise the session replays in its own
+ * detached worktree: a recorded one still clean at that commit, or a new one.
+ */
+async function selectRemoteRecoveryWorktree(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<{ path: string; detached: boolean }> {
+  const validated = session.integratedCommit;
+  if (!validated)
+    throw new Error("Remote recovery is missing the validated commit");
+  for (const owned of [
+    session.remoteRecoveryWorktree,
+    session.localTargetRecovery?.worktree,
+    session.integrationWorktreeDetached
+      ? session.integrationWorktreePath
+      : undefined,
+  ]) {
+    if (
+      owned &&
+      (await isExactCleanWorktree(repository, owned, validated, null))
+    )
+      return { path: owned, detached: true };
+  }
+  const shared = join(
+    (await worktreePaths(repository.path)).worktrees,
+    session.repositoryId,
+  );
+  if (!(await pathExists(shared)))
+    await relocateMovedIntegrationWorktree(repository, session, shared);
+  if (
+    await isExactCleanWorktree(
+      repository,
+      shared,
+      validated,
+      repository.integrationBranch,
+    )
+  )
+    return { path: shared, detached: false };
+  const path = join(
+    (await worktreePaths(repository.path)).recoveryWorktrees,
+    session.id,
+    `remote-${Date.now()}-${(session.remoteRecoveryAttempts ?? 0) + 1}`,
+  );
+  await mkdir(dirname(path), { recursive: true });
+  await git(["worktree", "add", "--detach", path, validated], repository.path);
+  if (await pathExists(shared))
+    process.stdout.write(
+      `Shared integration worktree ${shared} is not clean at ${validated}; replaying on the remote target in session-owned worktree ${path} and leaving the shared worktree untouched\n`,
+    );
+  return { path, detached: true };
+}
+
 async function recoverMovedRemoteTarget(
   repository: RepositoryConfig,
   session: Session,
   remoteCommit: string,
 ): Promise<void> {
-  const worktree = join(
-    (await worktreePaths(repository.path)).worktrees,
-    session.repositoryId,
-  );
-  if (!(await pathExists(worktree)))
-    await relocateMovedIntegrationWorktree(repository, session, worktree);
-  if (!(await pathExists(worktree))) {
-    await git(
-      ["worktree", "add", worktree, repository.integrationBranch],
-      repository.path,
-    );
-  }
+  const selected = await selectRemoteRecoveryWorktree(repository, session);
+  const worktree = selected.path;
   const context = await inspectGit(worktree);
   if (
-    context.gitCommonDir !== repository.gitCommonDir ||
-    context.branch !== repository.integrationBranch ||
-    context.head !== session.integratedCommit ||
-    (await hasMergeInProgress(worktree)) ||
-    !(await isClean(worktree))
+    !(await isExactCleanWorktree(
+      repository,
+      worktree,
+      session.integratedCommit!,
+      selected.detached ? null : repository.integrationBranch,
+    ))
   ) {
     throw new Error(
-      `Integration worktree is not in the exact clean validated state ${session.integratedCommit}; refusing remote recovery`,
+      `Remote recovery worktree ${worktree} is not in the exact clean validated state ${session.integratedCommit}; refusing remote recovery`,
     );
   }
+  if (selected.detached) {
+    session.remoteRecoveryWorktree = worktree;
+    session.integrationWorktreePath = worktree;
+    session.integrationWorktreeDetached = true;
+  } else delete session.remoteRecoveryWorktree;
   session.remoteRecoveryCommit = remoteCommit;
   if (!session.remoteRecoveryBaseline) {
     if (!session.targetCommitBeforeIntegration) {
@@ -2607,9 +2689,13 @@ async function resumeRemotePromotion(
   worktree: string,
 ): Promise<void> {
   const context = await inspectGit(worktree);
+  const expectedBranch =
+    session.remoteRecoveryWorktree === worktree
+      ? null
+      : repository.integrationBranch;
   if (
     context.gitCommonDir !== repository.gitCommonDir ||
-    context.branch !== repository.integrationBranch ||
+    context.branch !== expectedBranch ||
     context.head !== session.conflictIntegrationHead ||
     !(await hasMergeInProgress(worktree)) ||
     (await git(["rev-parse", "MERGE_HEAD"], worktree)) !==
@@ -2654,7 +2740,14 @@ async function validateRemoteRecoveryAndContinue(
     ]),
     worktree,
   );
-  session.integratedCommit = await git(["rev-parse", "HEAD"], worktree);
+  const replayed = await git(["rev-parse", "HEAD"], worktree);
+  if (session.remoteRecoveryWorktree === worktree)
+    await advanceStagingAfterDetachedReplay(
+      repository,
+      session.conflictIntegrationHead,
+      replayed,
+    );
+  session.integratedCommit = replayed;
   session.integratedAt = new Date().toISOString();
   if (!session.promotedCommit) {
     throw new Error(
@@ -2671,6 +2764,35 @@ async function validateRemoteRecoveryAndContinue(
     worktree,
     true,
     false,
+  );
+}
+
+/**
+ * Moves staging to a replay made in a session-owned detached worktree, only
+ * when staging still points at the replayed commit's base and no worktree has
+ * it checked out: moving a checked-out branch would shift that worktree (and
+ * any unfinished merge in it) underneath its owner. Staging left behind is an
+ * ancestor of the promoted target and fast-forwards at the next integration.
+ */
+async function advanceStagingAfterDetachedReplay(
+  repository: RepositoryConfig,
+  base: string | undefined,
+  replayed: string,
+): Promise<void> {
+  const branchRef = `refs/heads/${repository.integrationBranch}`;
+  const staging = await refCommit(repository.path, branchRef);
+  if (
+    base &&
+    staging === base &&
+    !(await isBranchCheckedOut(repository, branchRef))
+  ) {
+    const update = await run("git", ["update-ref", branchRef, replayed, base], {
+      cwd: repository.path,
+    });
+    if (update.code === 0) return;
+  }
+  process.stdout.write(
+    `Left ${repository.integrationBranch} at ${staging ?? "(missing)"}; another worktree holds it or it moved. It fast-forwards to the promoted target at the next integration.\n`,
   );
 }
 
@@ -3198,7 +3320,22 @@ async function reconcileLocalTarget(
         throw new Error(`Local reconciliation worktree is dirty: ${worktree}`);
       // Octopus merges cannot expose useful conflict state. Reconcile staging first
       // only when it already contains the preserved result, then merge the target.
-      if (state.stagingBefore !== state.baseCommit) {
+      // A detached remote replay can leave staging behind its result; the
+      // result already contains that staging, so there is nothing to add.
+      const stagingContained =
+        (
+          await run(
+            "git",
+            [
+              "merge-base",
+              "--is-ancestor",
+              state.stagingBefore,
+              state.baseCommit,
+            ],
+            { cwd: worktree },
+          )
+        ).code === 0;
+      if (!stagingContained) {
         if (
           (
             await run(

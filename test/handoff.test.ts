@@ -660,6 +660,98 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
     },
   );
 
+  it("replays a moved remote target in the session's own worktree while another session's merge holds the shared one", async () => {
+    const fixture = await createFixture();
+    const remote = await configureSharedTargetPromotion(fixture);
+    const fake = await createFakeGh(fixture);
+    await runCliOkWithEnv(
+      fixture,
+      fixture.repo,
+      ["begin", "--summary", "remote replay"],
+      fake.env,
+    );
+    const ready = commitFile(fixture.repo, "local.txt", "local\n", "local");
+    const session = (await sessions(fixture))[0]!;
+    // Another session's unfinished merge occupies the shared worktree.
+    const canonical = join(fixture.runtime, "worktrees", session.repositoryId);
+    await mkdir(join(fixture.runtime, "worktrees"), { recursive: true });
+    git(
+      fixture.repo,
+      "worktree",
+      "add",
+      "-b",
+      "sesh-integrator/integration",
+      canonical,
+      "main",
+    );
+    git(canonical, "switch", "-c", "other-session");
+    commitFile(canonical, "other.txt", "other\n", "other session");
+    git(canonical, "switch", "sesh-integrator/integration");
+    git(canonical, "merge", "--no-ff", "--no-commit", "other-session");
+    const otherMergeHead = git(canonical, "rev-parse", "MERGE_HEAD");
+    const otherIndex = git(canonical, "ls-files", "-s");
+    advanceRemote(fixture, remote, "remote.txt", "remote\n");
+    const blocked = await runCli(
+      fixture,
+      fixture.repo,
+      ["integrate", "--summary", "remote replay"],
+      fake.env,
+    );
+    expect(blocked.code, blocked.stderr).toBe(1);
+    expect((await sessions(fixture))[0]!.status).toBe("promotion_pending");
+    // The remote moves again while local recovery validates, so the push is
+    // rejected and remote recovery must replay on the newer remote target.
+    const writer = join(fixture.root, "remote-mover");
+    git(fixture.root, "clone", "--branch", "dev", remote, writer);
+    git(writer, "config", "user.name", "Remote User");
+    git(writer, "config", "user.email", "remote@example.com");
+    const marker = join(fixture.root, "remote-moved");
+    const mover = join(fixture.root, "move-remote.cjs");
+    await writeFile(
+      mover,
+      `const fs = require("fs");
+const { execFileSync } = require("child_process");
+if (!fs.existsSync(${JSON.stringify(marker)})) {
+  fs.writeFileSync(${JSON.stringify(marker)}, "moved");
+  const cwd = ${JSON.stringify(writer)};
+  fs.writeFileSync(cwd + "/later.txt", "later\\n");
+  execFileSync("git", ["add", "later.txt"], { cwd });
+  execFileSync("git", ["commit", "-m", "later remote movement"], { cwd });
+  execFileSync("git", ["push", "origin", "dev"], { cwd });
+}
+`,
+    );
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [process.execPath, mover],
+      ];
+    });
+
+    await runCliOkWithEnv(fixture, fixture.repo, ["resume"], fake.env);
+
+    const completed = (await sessions(fixture))[0]!;
+    expect(completed.status, completed.latestError).toBe("succeeded");
+    expect(completed.remoteRecoveryAttempts).toBe(1);
+    expect(completed.remoteRecoveryWorktree).toBe(
+      completed.localTargetRecovery.worktree,
+    );
+    const later = git(writer, "rev-parse", "HEAD");
+    for (const commit of [ready, later])
+      git(
+        fixture.repo,
+        "merge-base",
+        "--is-ancestor",
+        commit,
+        completed.promotedCommit,
+      );
+    expect(git(remote, "rev-parse", "dev")).toBe(completed.promotedCommit);
+    expect(git(canonical, "rev-parse", "MERGE_HEAD")).toBe(otherMergeHead);
+    expect(git(canonical, "ls-files", "-s")).toBe(otherIndex);
+    expect(await readFile(join(canonical, "other.txt"), "utf8")).toBe(
+      "other\n",
+    );
+  });
+
   it("preserves a resumable conflict against the freshly fetched shared target", async () => {
     const fixture = await createFixture();
     const remote = await configureSharedTargetPromotion(fixture);
