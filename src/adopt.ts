@@ -1,4 +1,4 @@
-import { runSetupWithCache } from "./cache.js";
+import { runSetupWithCache, setupOutcome } from "./cache.js";
 import { requireCapabilities } from "./capabilities.js";
 import { assertCompatible, unfinished } from "./coordinator.js";
 import {
@@ -466,8 +466,11 @@ async function ensureAdoptedCommit(
 /** The adopted tree may change dependencies installed when begin ran. */
 async function refreshSetup(session: Session): Promise<void> {
   const { repository } = await resolveSourceSession(["active"], session.id);
+  if (repository.setupCommands.length === 0) return;
+  let outcome;
   try {
     await runSetupWithCache(repository, session.worktreePath);
+    outcome = await setupOutcome(session.worktreePath);
   } catch (error) {
     if (
       error instanceof QueueCancellation ||
@@ -476,9 +479,14 @@ async function refreshSetup(session: Session): Promise<void> {
     )
       throw error;
     process.stderr.write(
-      `Warning: auto-configured setup failed after adopting; continuing without it. ${error instanceof Error ? error.message : String(error)}\n`,
+      `Warning: auto-configured setup failed after adopting; continuing without it. Validation retries it once first. ${error instanceof Error ? error.message : String(error)}\n`,
     );
+    outcome = await setupOutcome(session.worktreePath, error);
   }
+  await updateSessionRecord(session.id, (record) => {
+    record.setup = outcome;
+    return true;
+  });
 }
 
 /** Trailers list validation files only when there are this few. */

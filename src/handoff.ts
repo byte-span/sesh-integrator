@@ -36,8 +36,12 @@ import {
   relocateMovedIntegrationWorktree,
 } from "./moved-repository.js";
 import {
+  ensureSourceSetup,
   recordValidationCache,
   runSetupWithCache,
+  runSetupWithRetry,
+  SetupFailure,
+  setupOutcome,
   validationCacheFor,
   withValidationReuse,
 } from "./cache.js";
@@ -112,6 +116,7 @@ import type {
   SessionAdoption,
   SessionDelivery,
   SessionIndexEntry,
+  SessionSetup,
 } from "./types.js";
 import {
   selectValidation,
@@ -591,11 +596,14 @@ async function beginUnlocked(
       observeGitState(context.worktreePath),
     );
     reportStateDecision("begin", assessBeginBaseline(baseline));
+    let setupRecord: SessionSetup | undefined;
     try {
       const setup = await measurePhase("setup", async () =>
         runSetupWithCache(repository, context.worktreePath),
       );
       recordPerformanceMetric("setupCacheHit", setup.cacheHit);
+      if (repository.setupCommands.length > 0)
+        setupRecord = await setupOutcome(context.worktreePath);
     } catch (error) {
       if (
         error instanceof QueueCancellation ||
@@ -604,8 +612,9 @@ async function beginUnlocked(
       )
         throw error;
       process.stderr.write(
-        `Warning: auto-configured setup failed during begin; continuing without it. ${errorMessage(error)}\n`,
+        `Warning: auto-configured setup failed during begin; continuing without it. Validation retries it once first. ${errorMessage(error)}\n`,
       );
+      setupRecord = await setupOutcome(context.worktreePath, error);
     }
     const afterSetup = await observeGitState(context.worktreePath);
     const afterSetupContext = await inspectGit(context.worktreePath);
@@ -665,6 +674,7 @@ async function beginUnlocked(
       dependsOn: [...new Set(dependsOn)],
       ...(delivery ? { delivery, targetBranch: delivery.targetBranch } : {}),
       ...(adoption ? { adoption: { ...adoption.record } } : {}),
+      ...(setupRecord ? { setup: setupRecord } : {}),
       gitBaseline: baseline,
     };
     await writeSession(session);
@@ -1322,6 +1332,26 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
     "validation",
   );
   if (paths.length === 0) throw new Error("Session has no committed changes");
+  // Never validate without dependencies: rerun a failed or stale install once.
+  try {
+    if (await ensureSourceSetup(repository, session, source.worktreePath)) {
+      delete session.latestError;
+      await writeSession(session);
+      await assertSourceHandoffState(
+        session,
+        source.worktreePath,
+        paths,
+        "setup retry",
+      );
+    }
+  } catch (error) {
+    if (error instanceof SetupFailure) {
+      session.latestError = errorMessage(error);
+      await writeSession(session);
+      await safelyRecordIncident(session, error);
+    }
+    throw error;
+  }
   const validation = selectValidation(repository, paths);
   const queueBypass = validationQueueBypass(validation);
   process.stdout.write(
@@ -2044,9 +2074,10 @@ async function validateCommitAndFinish(
         );
   const queueBypass = validationQueueBypass(validation);
   const setup = await measurePhase("integration_setup", async () =>
-    runSetupWithCache(repository, worktree),
+    runSetupWithRetry(repository, worktree),
   );
   recordPerformanceMetric("integrationSetupCacheHit", setup.cacheHit);
+  recordPerformanceMetric("integrationSetupRetried", setup.retried);
   const tree = await git(["write-tree"], worktree);
   const reuseRepository =
     session.recoveryPhase === "local_target"
@@ -2603,7 +2634,7 @@ async function validateRemoteRecoveryAndContinue(
 ): Promise<void> {
   // A remote replay can change any part of the combined tree, so always run
   // the repository's full integration validation without session-tier caches.
-  await runSetupWithCache(repository, worktree);
+  await runSetupWithRetry(repository, worktree);
   await runValidation(repository.integrationValidationCommands, worktree, {
     sessionId: session.id,
     resourceWaitSeconds: (await readConfig()).lockWaitSeconds,

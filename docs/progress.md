@@ -174,6 +174,10 @@ it starts):
 - `reused`: `validation cache` or `source validation` when the step passed by
   reusing an earlier result without running.
 - `attempt`: run count; transient retries rerun the same step.
+- `label` is `setup retry` for a dependency install seshx reruns before
+  validating, because the earlier install failed, never completed or no longer
+  matches the lockfile. It is its own step, after the failed `setup command`
+  step when that ran in the same command.
 - `lastOutputAt`, `outputLines`: the last output line's time and the line count.
 - `tests`: best-effort counts from the output, or null. `vitest` and `jest`
   count finished test files (the total appears in their final summary);

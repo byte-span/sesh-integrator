@@ -1507,8 +1507,111 @@ process.stdout.write(JSON.stringify({status:"SUCCESS",response:"resolved",text:"
       "advisory setup complete",
     ]);
     expect(integration.code).toBe(1);
-    expect(integration.stderr).toContain("Setup command failed (7)");
+    expect(integration.stdout).toContain("Setup command failed (7)");
+    expect(integration.stderr).toContain(
+      "Dependency install failed twice, so validation did not run. Setup retry failed (7)",
+    );
     expect((await sessions(fixture))[0].status).toBe("needs_review");
+  });
+
+  describe("dependency install retry before validation", () => {
+    async function setupFixture(succeedsAfter: "never" | "flag" | "always") {
+      const fixture = await createFixture();
+      const flag = join(fixture.root, "install-fixed");
+      const runs = join(fixture.root, "install-runs");
+      const validated = join(fixture.root, "validated");
+      const script = [
+        `const fs = require("fs");`,
+        `fs.appendFileSync(${JSON.stringify(runs)}, "run\\n");`,
+        succeedsAfter === "always"
+          ? ""
+          : succeedsAfter === "never"
+            ? `console.error("ERR_PNPM_OUTDATED_LOCKFILE stale"); process.exit(7);`
+            : `if (!fs.existsSync(${JSON.stringify(flag)})) { console.error("queue blocked"); process.exit(7); }`,
+      ].join(" ");
+      await updateConfig(fixture, (config) => {
+        config.repositories[0].setupCommands = [
+          [process.execPath, "-e", script],
+        ];
+        config.repositories[0].setupCommandPolicy = "advisory";
+        config.repositories[0].sourceValidationCommands = [
+          [
+            process.execPath,
+            "-e",
+            `require("fs").writeFileSync(${JSON.stringify(validated)}, "ok")`,
+          ],
+        ];
+      });
+      const begin = await runCli(fixture, fixture.repo, [
+        "begin",
+        "--summary",
+        "install retry",
+      ]);
+      expect(begin.code, begin.stderr).toBe(0);
+      commitFile(fixture.repo, "task.txt", "change\n", "task");
+      const installRuns = async () =>
+        (await readFile(runs, "utf8")).trim().split("\n").length;
+      return { fixture, flag, validated, installRuns };
+    }
+
+    it("reruns a failed install once, then validates", async () => {
+      const { fixture, flag, validated, installRuns } =
+        await setupFixture("flag");
+      expect((await sessions(fixture))[0].setup.state).toBe("failed");
+      await writeFile(flag, "ok");
+
+      const result = await runCli(fixture, fixture.repo, ["validate"]);
+
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        "Dependency install needs to run again before validation (the last setup failed: Setup command failed (7)",
+      );
+      expect(result.stdout).toContain("Running setup retry:");
+      expect(await installRuns()).toBe(2);
+      expect(await readFile(validated, "utf8")).toBe("ok");
+      const [session] = await sessions(fixture);
+      expect(session.setup).toMatchObject({
+        state: "succeeded",
+        retry: { state: "succeeded" },
+      });
+      expect(session.sourceValidatedCommit).toBeTruthy();
+    });
+
+    it("blocks with the install command and its error when the retry fails", async () => {
+      const { fixture, validated, installRuns } = await setupFixture("never");
+
+      const result = await runCli(fixture, fixture.repo, ["validate"]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        "Dependency install failed twice, so validation did not run. Setup retry failed (7):",
+      );
+      expect(result.stderr).toContain(process.execPath);
+      expect(result.stderr).toContain("ERR_PNPM_OUTDATED_LOCKFILE stale");
+      expect(await installRuns()).toBe(2);
+      await expect(readFile(validated, "utf8")).rejects.toThrow();
+      const [session] = await sessions(fixture);
+      expect(session.status).toBe("active");
+      expect(session.setup).toMatchObject({
+        state: "failed",
+        retry: { state: "failed" },
+      });
+      expect(session.validationFailure).toBeUndefined();
+      expect(session.sourceValidatedCommit).toBeUndefined();
+    });
+
+    it("does not rerun a healthy install", async () => {
+      const { fixture, validated, installRuns } = await setupFixture("always");
+      expect((await sessions(fixture))[0].setup.state).toBe("succeeded");
+
+      const result = await runCli(fixture, fixture.repo, ["validate"]);
+
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).not.toContain("Dependency install needs");
+      expect(await installRuns()).toBe(1);
+      expect(await readFile(validated, "utf8")).toBe("ok");
+      expect((await sessions(fixture))[0].setup.retry).toBeUndefined();
+    });
   });
 
   it("supports opting out of automatic branch creation", async () => {

@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { integrationBatchingSettings } from "./batch-settings.js";
-import { runSetupWithCache } from "./cache.js";
+import { runSetupWithRetry } from "./cache.js";
 import { withDelivery } from "./delivery-policy.js";
 import {
   git,
@@ -551,7 +551,7 @@ async function validateCandidate(
   };
   try {
     await measurePhase("batch_setup", async () =>
-      runSetupWithCache(repository, worktree),
+      runSetupWithRetry(repository, worktree),
     );
   } catch (error) {
     if (isQueueInterruption(error)) throw error;
