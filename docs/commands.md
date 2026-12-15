@@ -41,9 +41,10 @@ seshx enable [repo-path]
 seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
 seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
 seshx commit --message "Implement feature" [--session <session-id>]
-seshx validate [--session <session-id>]
-seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>]
-seshx resume [--session <session-id>]
+seshx validate [--session <session-id>] [--progress-json]
+seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--progress-json]
+seshx resume [--session <session-id>] [--progress-json]
+seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
 seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness <name>] [--policy-file <path>] [--sync-target] [--json]
 seshx guidance cloud-sandbox
 seshx incident <ticket-id>
@@ -74,6 +75,8 @@ seshx benchmark [--runs <n>] [--json] [--check]
 ```
 
 There are no `run`, `daemon`, `watch`, or service-management commands.
+`seshx progress` and `--progress-json` report what a running `validate`,
+`integrate` or `resume` is doing; see [live progress](progress.md).
 
 ### Session task checklists
 
