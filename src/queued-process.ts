@@ -9,6 +9,7 @@ import { withCleanup } from "./file-lock.js";
 import { spawnFailure } from "./execution-error.js";
 import { spawnTarget } from "./executable.js";
 import { recordSubprocess } from "./performance.js";
+import { planProgressStep, type StepHandle } from "./progress.js";
 import type { CommandResult } from "./types.js";
 
 // One handler per process even for large parallel groups. The abort stays sticky
@@ -72,8 +73,11 @@ export async function runQueued(
   label: string,
   sessionId = `process-${process.pid}`,
   bypass?: string,
+  /** Progress step for this command; one is created when omitted. */
+  step?: StepHandle,
 ): Promise<CommandResult> {
   const scope = cancellationScope();
+  const progress = step ?? planProgressStep(label, [command, ...args], cwd);
   try {
     if (bypass !== undefined) {
       const record = await registerQueueBypass(cwd, label, sessionId, bypass);
@@ -81,19 +85,28 @@ export async function runQueued(
         `Build queue bypassed (${bypass}; no slot used): ${label} [${sessionId}]\n`,
       );
       const result = await withCleanup(
-        () => execute(command, args, cwd, scope.signal, false),
+        () => execute(command, args, cwd, scope.signal, false, progress),
         () => releaseQueueBypass(record),
         "Build queue bypass cleanup",
       );
       scope.signal.throwIfAborted();
+      progress?.finish(result.code);
       return result;
     }
+    progress?.waiting("build queue slot");
     const lease = await acquireBuildSlot(cwd, label, sessionId, scope.signal);
     let uncertain = false;
     const result = await withCleanup(
       async () => {
         try {
-          return await execute(command, args, cwd, scope.signal);
+          return await execute(
+            command,
+            args,
+            cwd,
+            scope.signal,
+            true,
+            progress,
+          );
         } catch (error) {
           uncertain = error instanceof QueueOwnershipUncertain;
           throw error;
@@ -109,8 +122,10 @@ export async function runQueued(
       "Build queue cleanup",
     );
     scope.signal.throwIfAborted();
+    progress?.finish(result.code);
     return result;
   } catch (error) {
+    progress?.fail(error);
     if (scope.signal.aborted && !(error instanceof QueueOwnershipUncertain))
       throw new QueueCancellation(
         "Build queue cancelled; no successful result recorded.",
@@ -127,6 +142,7 @@ function execute(
   cwd: string,
   signal: AbortSignal,
   slotHeld = true,
+  progress?: StepHandle,
 ): Promise<CommandResult> {
   signal.throwIfAborted();
   const started = process.hrtime.bigint();
@@ -143,6 +159,7 @@ function execute(
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
+    progress?.running(child.pid);
     let stdout = "";
     let stderr = "";
     let spawnError: Error | undefined;
@@ -160,11 +177,13 @@ function execute(
       const text = chunk.toString();
       stdout += text;
       process.stdout.write(text);
+      progress?.output(text);
     });
     child.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString();
       stderr += text;
       process.stderr.write(text);
+      progress?.output(text);
     });
     child.once("error", (error) => {
       spawnError = spawnFailure(command, cwd, error);

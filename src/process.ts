@@ -28,6 +28,7 @@ import type {
   ValidationFailureRecord,
 } from "./types.js";
 import { validationCommandValue } from "./validation.js";
+import { planProgressStep, type StepHandle } from "./progress.js";
 import {
   captureValidationOutput,
   describeQueueLoad,
@@ -177,6 +178,24 @@ export async function runValidation(
     const skipped = (fingerprint: string) =>
       options.cachedFingerprints?.has(fingerprint) === true ||
       options.sourceReuse?.fingerprints.has(fingerprint) === true;
+    // Show the whole plan to progress readers before anything runs.
+    const label = `${options.phase ?? "source"} validation`;
+    const planned = commands.map((step, group) =>
+      (Array.isArray(step) || "command" in step ? [step] : step.parallel).map(
+        (entry) => {
+          const fingerprint = commandFingerprint(validationCommandValue(entry));
+          const reused = options.cachedFingerprints?.has(fingerprint)
+            ? "validation cache"
+            : options.sourceReuse?.fingerprints.has(fingerprint)
+              ? "source validation"
+              : undefined;
+          return planProgressStep(label, validationCommandValue(entry), cwd, {
+            group: group + 1,
+            ...(reused ? { reused } : {}),
+          });
+        },
+      ),
+    );
     if (
       commands.some((step) => {
         const group =
@@ -192,9 +211,12 @@ export async function runValidation(
     let cacheHits = 0;
     let executed = 0;
     const sourceReused: Command[] = [];
-    for (const step of commands) {
+    for (const [index, step] of commands.entries()) {
       const group =
         Array.isArray(step) || "command" in step ? [step] : step.parallel;
+      const handles = new Map(
+        group.map((entry, position) => [entry, planned[index]![position]]),
+      );
       const runnable = group.filter((entry) => {
         const command = validationCommandValue(entry);
         const fingerprint = commandFingerprint(command);
@@ -218,7 +240,11 @@ export async function runValidation(
         runnable.map(async (entry) => {
           const command = validationCommandValue(entry);
           process.stdout.write(`Running validation: ${command.join(" ")}\n`);
-          await runValidationCommand(entry, cwd, { ...options, signal });
+          await runValidationCommand(entry, cwd, {
+            ...options,
+            signal,
+            progress: handles.get(entry),
+          });
           return { command };
         }),
       );
@@ -249,6 +275,7 @@ async function runValidationCommand(
     resourceWaitSeconds?: number;
     phase?: "source" | "integration";
     queueBypass?: string;
+    progress?: StepHandle | undefined;
   },
 ): Promise<void> {
   const command = validationCommandValue(entry);
@@ -272,6 +299,10 @@ async function runValidationCommand(
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let handle;
     try {
+      if (sharedResources.length + exclusiveResources.length > 0)
+        options.progress?.waiting(
+          `validation resources: ${[...sharedResources, ...exclusiveResources].join(", ")}`,
+        );
       handle = await acquireValidationResources(
         sharedResources,
         exclusiveResources,
@@ -289,6 +320,7 @@ async function runValidationCommand(
             `${options.phase ?? "source"} validation`,
             options.sessionId,
             options.queueBypass,
+            options.progress,
           );
           if (result.code === 0) return true;
           const message = `Validation failed (${result.code}): ${command.join(" ")}`;
@@ -311,6 +343,7 @@ async function runValidationCommand(
       );
       if (succeeded) return;
     } catch (error) {
+      options.progress?.fail(error);
       if (
         error instanceof QueueCancellation ||
         error instanceof QueueOwnershipUncertain ||
@@ -410,7 +443,10 @@ export async function runRequiredCommands(
   queueBypass?: string,
 ): Promise<void> {
   return withQueueCancellation(async () => {
-    for (const [command, ...args] of commands) {
+    const steps = commands.map((command) =>
+      planProgressStep(label, command, cwd),
+    );
+    for (const [index, [command, ...args]] of commands.entries()) {
       process.stdout.write(
         `Running ${label}: ${[command, ...args].join(" ")}\n`,
       );
@@ -421,6 +457,7 @@ export async function runRequiredCommands(
         label,
         undefined,
         queueBypass,
+        steps[index],
       );
       if (result.code !== 0) {
         throw new Error(
@@ -446,10 +483,21 @@ export async function runCommandList(
 ): Promise<CommandExecutionResult[]> {
   return withQueueCancellation(async () => {
     const results: CommandExecutionResult[] = [];
-    for (const commandWithArgs of commands) {
+    const steps = commands.map((command) =>
+      planProgressStep(label, command, cwd),
+    );
+    for (const [index, commandWithArgs] of commands.entries()) {
       const [command, ...args] = commandWithArgs;
       process.stdout.write(`Running ${label}: ${commandWithArgs.join(" ")}\n`);
-      const result = await runQueued(command, args, cwd, label);
+      const result = await runQueued(
+        command,
+        args,
+        cwd,
+        label,
+        undefined,
+        undefined,
+        steps[index],
+      );
       results.push({
         command: commandWithArgs,
         exitCode: result.code,
