@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { bindProgressSession } from "./progress.js";
 import { runtimePaths, writeJsonAtomic } from "./runtime.js";
 
 interface PhaseRecord {
@@ -48,6 +49,8 @@ export function startPerformance(command: string): void {
 }
 
 export function bindPerformanceSession(sessionId: string): void {
+  // The same binding makes the command's live progress readable by session.
+  bindProgressSession(sessionId);
   if (active) active.run.sessionId = sessionId;
 }
 

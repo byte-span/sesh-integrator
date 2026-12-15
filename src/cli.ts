@@ -31,6 +31,8 @@ import { statusCommand } from "./status.js";
 import { reconcileCommand } from "./reconcile.js";
 import { benchmarkCommand } from "./benchmark.js";
 import { finishPerformance, startPerformance } from "./performance.js";
+import { finishProgress, startProgress } from "./progress.js";
+import { progressCommand } from "./progress-command.js";
 import type { RolloutDisposition } from "./types.js";
 import { incidentCommand } from "./incident.js";
 import { cleanupGuidanceCommand } from "./cleanup-guidance.js";
@@ -49,6 +51,9 @@ import {
   sessionStatusJson,
 } from "./json-output.js";
 
+/** Lifecycle commands that record live progress. */
+const PROGRESS_COMMANDS = new Set(["validate", "integrate", "resume"]);
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, ...rawArgs] = argv;
   // JSON commands print exactly one document on stdout; human output,
@@ -57,6 +62,25 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     command === "policy" ||
     ((command === "begin" || command === "status" || command === "adopt") &&
       rawArgs.includes("--json"));
+  // `--progress-json` streams progress events as JSON lines on stdout while
+  // validate, integrate or resume runs; human output goes to stderr.
+  if (
+    PROGRESS_COMMANDS.has(command ?? "") &&
+    rawArgs.includes("--progress-json")
+  ) {
+    const output = divertStdout();
+    try {
+      await dispatch(
+        command,
+        rawArgs.filter((argument) => argument !== "--progress-json"),
+        false,
+        (event) => output.write(`${JSON.stringify(event)}\n`),
+      );
+    } finally {
+      output.restore();
+    }
+    return;
+  }
   if (!json) {
     await dispatch(command, rawArgs, false);
     return;
@@ -88,6 +112,7 @@ async function dispatch(
   command: string | undefined,
   args: string[],
   json: boolean,
+  progressStream?: (event: Record<string, unknown>) => void,
 ): Promise<unknown> {
   let document: unknown;
   const instrument = new Set([
@@ -99,6 +124,9 @@ async function dispatch(
     "resume",
   ]).has(command ?? "");
   if (instrument) startPerformance(command!);
+  const tracked = PROGRESS_COMMANDS.has(command ?? "");
+  if (tracked)
+    startProgress(command!, progressStream ? { stream: progressStream } : {});
   try {
     if (
       [
@@ -324,6 +352,11 @@ async function dispatch(
         else await statusCommand(sessionId);
         break;
       }
+      case "progress":
+        // Read-only: no runtime preflight, lock or build queue access, so it
+        // can run at any time beside the command it reports on.
+        await progressCommand(args);
+        break;
       case "incident": {
         if (args.length !== 1 || !args[0])
           throw new Error("Usage: seshx incident <ticket-id>");
@@ -367,9 +400,11 @@ async function dispatch(
       default:
         throw new Error(`Unknown command: ${command}\n\n${helpText}`);
     }
+    if (tracked) await finishProgress("passed");
     if (instrument) await finishPerformance("succeeded");
     return document;
   } catch (error) {
+    if (tracked) await finishProgress("failed", error);
     try {
       if (instrument) await finishPerformance("failed", error);
     } catch (cleanup) {
@@ -645,9 +680,10 @@ Usage:
   seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
   seshx begin --summary "..." [--harness codex|claude|antigravity|grok] [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
   seshx commit --message "..." [--session <session-id>]
-  seshx validate [--session <session-id>]
-  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>]
-  seshx resume [--session <session-id>] [--accept-staged-resolution]
+  seshx validate [--session <session-id>] [--progress-json]
+  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--progress-json]
+  seshx resume [--session <session-id>] [--accept-staged-resolution] [--progress-json]
+  seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]
   seshx guidance cloud-sandbox
   seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]
@@ -675,7 +711,13 @@ Usage:
 `;
 
 // Commands that manage the skill themselves, or promise to be read-only.
-const noSkillHeal = new Set(["skill", "setup", "uninstall", "doctor"]);
+const noSkillHeal = new Set([
+  "skill",
+  "setup",
+  "uninstall",
+  "doctor",
+  "progress",
+]);
 
 if (isMainModule()) {
   if (!noSkillHeal.has(process.argv[2] ?? "")) healWorkflowSkill();
