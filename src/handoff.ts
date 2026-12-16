@@ -1609,6 +1609,21 @@ export async function resumeCommand(
         session.id,
         config.lockWaitSeconds,
         integrationWorktree,
+        false,
+        undefined,
+        // A run stopped mid local-target recovery leaves its own lock over the
+        // unfinished merge; reclaim it only when that merge is the recorded one.
+        session.recoveryPhase === "local_target" &&
+          session.localTargetRecovery &&
+          !session.localTargetRecovery.resultCommit
+          ? {
+              staleMerge: {
+                worktree: session.localTargetRecovery.worktree,
+                head: session.localTargetRecovery.baseCommit,
+                mergeHead: session.localTargetRecovery.targetCommit,
+              },
+            }
+          : {},
       ),
     );
     assertRepositoryEnabled(await readConfig(), repository.gitCommonDir);

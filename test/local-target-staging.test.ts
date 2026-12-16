@@ -186,6 +186,54 @@ describe.sequential("local target recovery after staging moved", () => {
   );
 
   it(
+    "finishes the resolved merge when a stopped run left its own lock behind",
+    async () => {
+      const fixture = await createFixture();
+      const waiting = await waitOnLocalTargetConflict(fixture);
+      const pending = await sessionFor(fixture, waiting.worktree);
+      // The run was stopped mid-recovery: its lock names a PID that is gone.
+      const lockPath = join(
+        fixture.runtime,
+        "locks",
+        `${pending.repositoryId}.lock`,
+      );
+      await writeFile(
+        lockPath,
+        JSON.stringify({
+          pid: 99_999_999,
+          hostname: (await import("node:os")).hostname(),
+          sessionId: pending.id,
+          acquiredAt: new Date(0).toISOString(),
+          startedAt: new Date(0).toISOString(),
+          token: "stopped-run",
+        }),
+      );
+
+      const resumed = await runCliOk(fixture, waiting.worktree, ["resume"]);
+
+      expect(resumed.stdout).toContain(
+        `Removed stale lock ${lockPath} of ${pending.id} (dead pid 99999999`,
+      );
+      const session = await sessionFor(fixture, waiting.worktree);
+      expect(session.status).toBe("succeeded");
+      const promoted = git(fixture.repo, "rev-parse", "main");
+      expect(session.promotedCommit).toBe(promoted);
+      expect(
+        git(fixture.repo, "rev-parse", `${promoted}^1`, `${promoted}^2`).split(
+          "\n",
+        ),
+      ).toEqual([waiting.result, waiting.target]);
+      expect(git(fixture.repo, "show", `${promoted}:shared.txt`)).toBe(
+        "target\ntask",
+      );
+      expect(await readdir(join(fixture.runtime, "locks"))).not.toContain(
+        `${pending.repositoryId}.lock`,
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
     "stops for review when staging no longer contains the recovery baseline",
     async () => {
       const fixture = await createFixture();

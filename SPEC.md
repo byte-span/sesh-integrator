@@ -79,8 +79,10 @@ A per-repository lock serializes simultaneous completions.
 Locks use exclusive files at the existing directory-lock paths. File and legacy
 directory acquisition remain mutually exclusive, and legacy owner records remain
 readable. Release verifies file identity and ownership and unlinks only the owned
-file. Interrupted or stale locks require conservative manual inspection; no
-automatic stale-lock deletion occurs. Cleanup failures retain the original action
+file. Interrupted or stale locks require conservative manual inspection; the
+only automatic stale-lock deletion is a resuming session reclaiming its own
+dead-PID lock over a clean unfinished local target merge that exactly matches
+its recorded commits. Cleanup failures retain the original action
 error when both fail. No secret-file access is required for locking.
 
 If an earlier integration preserves conflicts or failed validation in the
