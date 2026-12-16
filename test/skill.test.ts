@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers skill/**
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import {

@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers smoke/** src/agent.ts
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

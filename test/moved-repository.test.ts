@@ -1,3 +1,4 @@
+// @slow-test (see docs/development.md, "Test tiers")
 import { execFileSync, spawn } from "node:child_process";
 import {
   mkdir,

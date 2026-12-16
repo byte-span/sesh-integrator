@@ -1,3 +1,4 @@
+// @slow-test (see docs/development.md, "Test tiers")
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {

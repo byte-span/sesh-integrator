@@ -1,3 +1,6 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers scripts/postinstall.mjs scripts/cli-aliases.mjs
+// @covers scripts/install-cli.mjs
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";

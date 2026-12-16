@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers GLOBAL_AGENTS_SNIPPET.md CLOUD_SANDBOX_SNIPPET.md
 import { harnessHomeEnv } from "./harness-env.js";
 import { execFileSync } from "node:child_process";
 import {
