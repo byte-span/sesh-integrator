@@ -80,6 +80,7 @@ import {
   runValidation,
   ValidationFailure,
 } from "./process.js";
+import { recordValidationReruns } from "./unchanged-file-rerun.js";
 import { failedIncludesText } from "./config-include.js";
 import {
   DEFAULT_INTEGRATION_BRANCH,
@@ -1394,6 +1395,7 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
             resourceWaitSeconds: (await readConfig()).lockWaitSeconds,
             phase: "source",
             ...(queueBypass ? { queueBypass } : {}),
+            changedPaths: paths,
             onCommandSuccess: async (command) => {
               successfulCommands.push(command);
             },
@@ -1428,6 +1430,7 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
         "validationCommandsRun",
         validationResult.executed,
       );
+      recordValidationReruns(session, validationResult.reruns);
       session.validationTier = validation.name;
       session.changedPaths = paths;
       session.sourceValidatedAt = new Date().toISOString();
@@ -2122,6 +2125,7 @@ async function validateCommitAndFinish(
   reportSourceReuse(sourceReuse);
   const integrationSteps = sourceReuse.steps;
   const integrationQueueBypass = queueBypassWithReuse(sourceReuse, queueBypass);
+  const sessionPaths = await sessionChangedPaths(session, worktree);
   await withValidationReuse(
     reuseRepository,
     tree,
@@ -2157,6 +2161,7 @@ async function validateCommitAndFinish(
             ...(integrationQueueBypass
               ? { queueBypass: integrationQueueBypass }
               : {}),
+            ...(sessionPaths ? { changedPaths: sessionPaths } : {}),
             onCommandSuccess: async (command) => {
               successfulCommands.push(command);
             },
@@ -2189,6 +2194,7 @@ async function validateCommitAndFinish(
         result.executed,
       );
       recordSourceReuseResult(sourceReuse, result.sourceReused ?? []);
+      recordValidationReruns(session, result.reruns);
       delete session.validationFailure;
     },
   );
@@ -2736,11 +2742,18 @@ async function validateRemoteRecoveryAndContinue(
   // A remote replay can change any part of the combined tree, so always run
   // the repository's full integration validation without session-tier caches.
   await runSetupWithRetry(repository, worktree);
-  await runValidation(repository.integrationValidationCommands, worktree, {
-    sessionId: session.id,
-    resourceWaitSeconds: (await readConfig()).lockWaitSeconds,
-    phase: "integration",
-  });
+  const sessionPaths = await sessionChangedPaths(session, worktree);
+  const result = await runValidation(
+    repository.integrationValidationCommands,
+    worktree,
+    {
+      sessionId: session.id,
+      resourceWaitSeconds: (await readConfig()).lockWaitSeconds,
+      phase: "integration",
+      ...(sessionPaths ? { changedPaths: sessionPaths } : {}),
+    },
+  );
+  recordValidationReruns(session, result.reruns);
   await assertNoUnstagedChanges(session, worktree);
   await preflightCommitSigning(
     repository,
@@ -2890,6 +2903,27 @@ async function removeOwnedIntegrationWorktree(
     cwd: repository.path,
   });
   return result.code === 0;
+}
+
+/**
+ * Paths the session's commits changed, for rerunning failing test files it
+ * did not change. Undefined (no rerun) when they cannot be read.
+ */
+async function sessionChangedPaths(
+  session: Session,
+  worktree: string,
+): Promise<string[] | undefined> {
+  if (session.changedPaths) return session.changedPaths;
+  if (!session.readyCommit) return undefined;
+  try {
+    return await changedPaths(
+      worktree,
+      session.startCommit,
+      session.readyCommit,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 async function assertNoUnstagedChanges(

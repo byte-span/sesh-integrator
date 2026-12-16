@@ -380,6 +380,8 @@ export interface Session {
   sourceValidatedTree?: string;
   validationCacheEntries?: ValidationCacheEntry[];
   validationFailure?: ValidationFailureRecord;
+  /** Failing tests in files the session did not change that passed on rerun. */
+  validationReruns?: ValidationRerun[];
   integratedCommit?: string;
   integratedAt?: string;
   targetBranch?: string;
@@ -565,6 +567,38 @@ export interface ValidationFailureRecord {
   failureLocations?: string[];
   /** Shared build queue load when the failure was recorded. */
   queueLoad?: QueueLoadNote;
+  /**
+   * The one rerun of failing test files this session did not change, when it
+   * ran and did not pass. The fields above describe the first run.
+   */
+  unchangedFileRerun?: {
+    command: Command;
+    files: string[];
+    /** "failed": non-zero exit; "unconfirmed": exit 0 without naming every file. */
+    outcome: "failed" | "unconfirmed";
+    exitCode?: number;
+    failingTests?: string[];
+    firstErrorLine?: string;
+    logPath?: string;
+  };
+}
+
+/**
+ * A failing test, in a file the session did not change, that passed when its
+ * file was rerun once. Validation passed; the test is likely flaky.
+ */
+export interface ValidationRerun {
+  phase: "source" | "integration";
+  /** The validation command whose run failed. */
+  command: Command;
+  /** The command that reran only the failing files. */
+  rerunCommand: Command;
+  test: string;
+  file: string;
+  firstError?: string;
+  /** Full output of the failed first run. */
+  logPath?: string;
+  passedAt: string;
 }
 
 export interface QueueLoadNote {

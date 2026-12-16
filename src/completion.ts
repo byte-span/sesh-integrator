@@ -1,5 +1,6 @@
 import type { RolloutDisposition, Session } from "./types.js";
 import { describeValidationFiles } from "./validation-files.js";
+import { describeValidationRerun } from "./validation-output.js";
 
 // Follow-ups are declarations, not inferred from error messages or task summaries.
 // Recovery clears blockers; it does not prove external setup was performed.
@@ -52,6 +53,9 @@ export function writeCompletionSummary(session: Session): void {
       (session.setup?.retry
         ? `  Dependency install: retried before validation at ${session.setup.retry.at} (${session.setup.retry.reason}); retry ${session.setup.retry.state}\n`
         : "") +
+      (session.validationReruns ?? [])
+        .map((rerun) => `  ${describeValidationRerun(rerun)}\n`)
+        .join("") +
       (session.adoption
         ? `  Adopted validation files: ${describeValidationFiles(session.adoption.validationFiles ?? [])}\n`
         : "") +
