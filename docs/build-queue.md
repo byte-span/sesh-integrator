@@ -316,11 +316,14 @@ repository's `vitest.config.ts` therefore bounds Vitest's `maxWorkers`:
 
 ```text
 maxWorkers = max(1, floor((available CPUs - 1) / min(queue concurrency, full validations)))
+Windows:    max(1, floor((available CPUs - 1) / min(queue concurrency, full validations) / 4))
 ```
 
 With the default of one [full validation at a time](#full-validation-turns),
 each run keeps Vitest's own default (15 workers on 16 threads). With
-`--full-validations 2` and concurrency `2`, each run uses 7. Post-integration
+`--full-validations 2` and concurrency `2`, each run uses 7. Windows uses a
+quarter of that bound (3 workers on 16 threads): it starts processes several
+times slower, and the Git-heavy and CLI tests timed out with 15 workers. Post-integration
 checks and directly launched runs can still overlap a validation. An
 `unlimited` or unreadable queue setting divides by the resource-aware `auto` estimate,
 because any number of runs may then overlap. The config only reads queue
@@ -357,7 +360,11 @@ code. The session's `validationFailure` and its incident hold:
 - `outputTail`: the last 60 lines (at most 6 KiB) of stdout and of stderr;
 - `logPath`: the full output under `<runtime>/logs/validation/`, readable only
   by the current user (`logError` explains a log that could not be written);
-- `failingTests`, or else `firstErrorLine`, parsed from the output;
+- `failingTests` and `firstErrorLine`, parsed from the output (Vitest,
+  including project labels, Jest, Bun, pytest, Go, Rust and TAP);
+- `failureLocations`: up to 10 `file:line` locations named in the output
+  (stack frames, Vitest pointers, compiler errors), test files first and
+  relative to the validated checkout;
 - `queueLoad`: running and waiting queue entries and the effective capacity
   when the failure was recorded, plus `bypassed`: commands running without a
   slot under [`bypassBuildQueue`](#lightweight-commands).
@@ -368,8 +375,9 @@ released just before sampling. A failed lightweight command is counted in
 queue wait timed out, is not counted. A failure with several running entries or
 waiters suggests resource contention; a repeatable failure on an idle queue
 points to a code defect.
-`seshx status` and `seshx incident <ticket>` print these facts, and each failure
-prints its log path when it happens.
+`seshx status` and `seshx incident <ticket>` print these facts, including how
+many other validations were running or waiting, and each failure prints its log
+path when it happens.
 
 Output is stripped of terminal control codes and redacted before it is stored:
 values of secret-named environment variables (for example `*_TOKEN`,

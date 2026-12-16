@@ -20,6 +20,7 @@ import {
   type SessionAudit,
 } from "../src/session-audit.js";
 import type { Session } from "../src/types.js";
+import { spawnOutput } from "./fake-program.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -53,7 +54,7 @@ async function fixture() {
       [join(process.cwd(), "dist/cli.js"), ...args],
       { cwd, env, encoding: "utf8", timeout: 20000 },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(code);
+    expect(result.status, spawnOutput(result)).toBe(code);
     return result.stdout;
   };
   const createRepo = async (name: string) => {
@@ -423,15 +424,17 @@ it("filters by repository and idle days using the activity fallback chain", asyn
     ["sessions", "audit", "--unknown"],
   ])
     expect(
-      spawnSync(
-        process.execPath,
-        [join(process.cwd(), "dist/cli.js"), ...args],
-        {
-          cwd: f.root,
-          env: { ...process.env, SESH_INTEGRATOR_HOME: f.runtime },
-          encoding: "utf8",
-        },
-      ).stderr,
+      spawnOutput(
+        spawnSync(
+          process.execPath,
+          [join(process.cwd(), "dist/cli.js"), ...args],
+          {
+            cwd: f.root,
+            env: { ...process.env, SESH_INTEGRATOR_HOME: f.runtime },
+            encoding: "utf8",
+          },
+        ),
+      ),
     ).toContain("Usage: seshx sessions audit");
 });
 

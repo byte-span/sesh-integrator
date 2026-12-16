@@ -65,7 +65,8 @@ it.each(scenarios)(
   async (scenario) => {
     await evaluateScenario(scenario);
   },
-  90_000,
+  // Windows process start-up puts the slowest scenario right at 90 s there.
+  process.platform === "win32" ? 120_000 : 90_000,
 );
 it("recovers scenario 6 from an explicit provider failure as well as timeout", async () => {
   await evaluateScenario(scenarios[5]!, { fault: "failure" });

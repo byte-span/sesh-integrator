@@ -51,11 +51,17 @@ resolved by the active agent, followed by `seshx resume`. Claude and Gemini proj
 instructions are included alongside `AGENTS.md` in saved conflict context.
 
 All harnesses support current-session recovery and optional nested resolution.
-Antigravity uses the neutral incident fallback; automatic diagnosis is disabled
+Antigravity uses the evidence-based incident fallback; automatic diagnosis is disabled
 because its plan mode does not enforce read-only access. Other harnesses support
 automated incident diagnosis. One runner owns time limits, prompt delivery, error
 handling, and response decoding; shared incident validation rejects malformed
-results and preserves a neutral fallback. Nested agents edit conflict contents; seshx verifies the integration HEAD and
+results and preserves an evidence-based fallback. A failed run reports the
+harness's own reason (for example a sign-in error or a time limit) instead of
+only its exit code. Claude Code runs nested agents in `--safe-mode`, which keeps
+the account sign-in while turning off CLAUDE.md, hooks, plugins, skills and MCP
+servers; `--bare` accepted only `ANTHROPIC_API_KEY`, so diagnosis failed on
+machines signed in with a Claude account. Diagnosis can also read the
+validation log directory (`--add-dir`). Nested agents edit conflict contents; seshx verifies the integration HEAD and
 checks for leftover markers before staging the original conflicted paths. All
 Git checks remain in the shared lifecycle. Tests use fake CLIs and disposable repositories; live authenticated
 agent behavior is not covered by automated tests.

@@ -85,5 +85,6 @@ process.exit(9);
       await f.dispose();
     }
   },
-  60_000,
+  // Windows process start-up puts these cases right at 60 s there.
+  process.platform === "win32" ? 120_000 : 60_000,
 );

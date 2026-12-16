@@ -3,8 +3,79 @@ import { join } from "node:path";
 import { harnessCommand, harnessInfo, type Harness } from "./harness.js";
 import { ensureRuntime, prepareCodexResolverHome } from "./runtime.js";
 import { run } from "./process.js";
+import { redactSecrets } from "./redaction.js";
 import { beginUsageCall, finishUsageCall } from "./usage.js";
-import type { Config } from "./types.js";
+import type { CommandResult, Config } from "./types.js";
+
+/**
+ * The agent ran and answered, but its answer could not be decoded. Unlike a
+ * timeout or a failed run, asking once more can succeed.
+ */
+export class AgentAnswerError extends Error {}
+
+const reasonLength = 200;
+
+/** One short, redacted line of a harness's own output. */
+function shortReason(text: string): string {
+  const line = redactSecrets(text.replace(/\s+/g, " ").trim());
+  return line.length > reasonLength
+    ? `${line.slice(0, reasonLength - 1)}…`
+    : line;
+}
+
+/**
+ * Why a harness run failed, in its own words: the error a JSON envelope
+ * carries, or else the last line it printed to stderr.
+ */
+function failureReason(result: CommandResult): string | undefined {
+  let envelope: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(result.stdout) as unknown;
+    if (parsed && typeof parsed === "object")
+      envelope = parsed as Record<string, unknown>;
+  } catch {
+    // Not a JSON envelope; fall back to the text streams.
+  }
+  if (envelope) {
+    const error = envelope.error as { message?: unknown } | string | undefined;
+    for (const value of [
+      envelope.result,
+      typeof error === "string" ? error : error?.message,
+      envelope.subtype,
+      Array.isArray(envelope.errors) ? envelope.errors.join("; ") : undefined,
+    ])
+      if (typeof value === "string" && value.trim()) return shortReason(value);
+  }
+  const lastError = result.stderr.trim().split(/\r?\n/).pop();
+  if (lastError) return shortReason(lastError);
+  if (envelope) return undefined;
+  const firstOutput = result.stdout.split(/\r?\n/).find((line) => line.trim());
+  return firstOutput ? shortReason(firstOutput) : undefined;
+}
+
+/**
+ * Decode an answer that should be one JSON object. Agents sometimes wrap it in
+ * a Markdown fence or a sentence; the object inside is still the answer.
+ */
+export function parseJsonAnswer(text: string): unknown {
+  const trimmed = text.trim();
+  const candidates = [trimmed];
+  // The outermost braces, without a ```json fence or surrounding prose.
+  const open = trimmed.indexOf("{");
+  const close = trimmed.lastIndexOf("}");
+  if (open >= 0 && close > open)
+    candidates.push(trimmed.slice(open, close + 1));
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // Try the next reading.
+    }
+  }
+  throw new AgentAnswerError(
+    `answer was not JSON: ${shortReason(trimmed) || "(empty)"}`,
+  );
+}
 
 /** The lifecycle owns prompts, validation and recovery; adapters own CLI syntax. */
 export async function runAgent(options: {
@@ -14,6 +85,9 @@ export async function runAgent(options: {
   cwd: string;
   prompt: string;
   schema?: object;
+  /** Directories outside `cwd` the agent may read, such as validation logs. */
+  readDirectories?: string[];
+  timeoutMs?: number;
 }): Promise<unknown> {
   const { config, harness, purpose, cwd, schema } = options;
   const diagnosis = purpose === "diagnose";
@@ -65,7 +139,10 @@ export async function runAgent(options: {
       case "claude":
         args = [
           "-p",
-          "--bare",
+          // Bare mode reads only ANTHROPIC_API_KEY, so every run signed in with
+          // a Claude account exited 1. Safe mode keeps the normal sign-in and
+          // still turns off CLAUDE.md, hooks, plugins, skills and MCP servers.
+          "--safe-mode",
           "--output-format",
           "json",
           "--no-session-persistence",
@@ -73,6 +150,10 @@ export async function runAgent(options: {
           diagnosis ? "plan" : "acceptEdits",
           "--tools",
           diagnosis ? "Read,Glob,Grep" : "Read,Glob,Grep,Edit,Write",
+          ...(options.readDirectories ?? []).flatMap((directory) => [
+            "--add-dir",
+            directory,
+          ]),
           "--strict-mcp-config",
           "--mcp-config",
           '{"mcpServers":{}}',
@@ -157,25 +238,41 @@ export async function runAgent(options: {
     }
     usageCall = await beginUsageCall(harness);
     if (usageCall && harness === "codex") args.splice(1, 0, "--json");
+    const timeoutMs = options.timeoutMs ?? (diagnosis ? 120_000 : 300_000);
     const result = await run(harnessCommand(config, harness), args, {
       cwd,
       env,
       ...(input === undefined ? {} : { input }),
-      timeoutMs: diagnosis ? 120_000 : 300_000,
+      timeoutMs,
     });
     usageOutput = result.stdout;
-    if (result.code !== 0)
+    const name = harnessInfo[harness].name;
+    // run() notes its own time limit on stderr before stopping the process.
+    if (result.stderr.includes(`Process timed out after ${timeoutMs}ms`))
       throw new Error(
-        `${harnessInfo[harness].name} ${purpose} exited ${result.code}; inspect the preserved session evidence`,
+        `${name} ${purpose} timed out after ${Math.round(timeoutMs / 1000)}s`,
       );
+    if (result.code !== 0) {
+      const reason = failureReason(result);
+      throw new Error(
+        `${name} ${purpose} exited ${result.code}${reason ? `: ${reason}` : "; inspect the preserved session evidence"}`,
+      );
+    }
     if (harness === "codex") {
       const answer = diagnosis
-        ? JSON.parse(await readFile(outputPath, "utf8"))
+        ? parseJsonAnswer(await readFile(outputPath, "utf8"))
         : undefined;
       failed = false;
       return answer;
     }
-    const envelope = JSON.parse(result.stdout) as Record<string, unknown>;
+    let envelope: Record<string, unknown>;
+    try {
+      envelope = JSON.parse(result.stdout) as Record<string, unknown>;
+    } catch {
+      throw new Error(
+        `${name} printed no JSON result: ${shortReason(result.stdout) || "(no output)"}`,
+      );
+    }
     if (
       !envelope ||
       typeof envelope !== "object" ||
@@ -186,10 +283,12 @@ export async function runAgent(options: {
         (envelope.status !== "SUCCESS" ||
           (Array.isArray(envelope.denied_actions) &&
             envelope.denied_actions.length > 0)))
-    )
+    ) {
+      const reason = failureReason(result);
       throw new Error(
-        `${harnessInfo[harness].name} reported an unsuccessful response`,
+        `${name} reported an unsuccessful response${reason ? `: ${reason}` : ""}`,
       );
+    }
     if (!diagnosis) {
       failed = false;
       return undefined;
@@ -205,8 +304,8 @@ export async function runAgent(options: {
           ? envelope.text
           : envelope.response;
     if (typeof answer !== "string")
-      throw new Error(`${harnessInfo[harness].name} returned no diagnosis`);
-    const parsed = JSON.parse(answer);
+      throw new AgentAnswerError(`${name} returned no diagnosis`);
+    const parsed = parseJsonAnswer(answer);
     failed = false;
     return parsed;
   } finally {
