@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers src/batch-settings.ts
 import { execFileSync, spawn } from "node:child_process";
 import {
   mkdir,

@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers src/adopt.ts CLOUD_SANDBOX_SNIPPET.md
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmod,

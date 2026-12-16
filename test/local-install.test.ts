@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers scripts/install-local.mjs
 import { harnessHomeEnv } from "./harness-env.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {

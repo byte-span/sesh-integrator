@@ -347,8 +347,10 @@ a 16-thread, 11 GB WSL host with the queue at concurrency `2` and both slots
 running full suites with 7 workers each. Two measured runs passed 494 tests (2 skipped)
 in 352 s and 358 s. The slowest test took 18.0 s, including its
 `beforeEach`/`afterEach` hooks, and no other test exceeded 14 s, which leaves
-at least 1.6x headroom. `test/handoff.test.ts` runs its tests in sequence and
-sets the suite's wall time. Change a timeout only with new measurements; when
+at least 1.6x headroom. The repository workflow tests, then one sequential
+`test/handoff.test.ts`, set the suite's wall time; they are now split by
+scenario into `test/handoff*.test.ts` files that run in parallel, each still in
+sequence. Change a timeout only with new measurements; when
 a test times out, check its recorded queue load ([failure
 evidence](#failure-evidence)) first.
 

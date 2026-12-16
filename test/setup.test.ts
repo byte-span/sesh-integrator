@@ -1,3 +1,4 @@
+// @slow-test (see docs/development.md, "Test tiers")
 import { harnessHomeEnv } from "./harness-env.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
