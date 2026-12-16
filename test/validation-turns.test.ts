@@ -22,7 +22,7 @@ import {
   readProgress,
   startProgress,
 } from "../src/progress.js";
-import { resolveTestWorkers } from "../src/worker-budget.js";
+import { queueWorkerCeiling } from "../src/worker-budget.js";
 
 // test/queue-isolation.ts gives each test its own queue (2 slots, 30 s wait)
 // with turn-taking disabled; these tests restore or set it explicitly.
@@ -299,13 +299,13 @@ describe("full validation setting", () => {
 
   it("bounds test workers by the full validations that can overlap", async () => {
     await useDefaultTurns();
-    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
+    expect(await queueWorkerCeiling(16, "linux")).toEqual({
       maxWorkers: 15,
       source:
         "16 CPUs / build queue concurrency 2; full validations 1 at a time",
     });
     await queueCommand(["configure", "--full-validations", "4"]);
-    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
+    expect(await queueWorkerCeiling(16, "linux")).toEqual({
       maxWorkers: 7,
       source: "16 CPUs / build queue concurrency 2",
     });

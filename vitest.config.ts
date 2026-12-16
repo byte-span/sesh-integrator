@@ -1,11 +1,16 @@
 import { defineConfig } from "vitest/config";
-import { resolveTestWorkers } from "./src/worker-budget.js";
+import { plannedWorkers, resolveTestWorkers } from "./src/worker-budget.js";
 
 export default defineConfig(async () => {
-  // Bound workers so concurrent queued validations share the CPUs instead of
-  // each starting one worker per core. SESH_VITEST_MAX_WORKERS overrides it.
-  const workers = await resolveTestWorkers();
-  if (!process.env.VITEST_WORKER_ID)
+  // Size workers from the build queue and what the machine has free, so runs
+  // share the CPUs instead of each starting one worker per core.
+  // SESH_VITEST_MAX_WORKERS overrides it. `pnpm test` (scripts/run-tests.mjs)
+  // sizes and logs the count itself and passes it in.
+  const planned = plannedWorkers();
+  const workers = planned
+    ? { maxWorkers: planned, source: "planned" }
+    : await resolveTestWorkers();
+  if (!planned && !process.env.VITEST_WORKER_ID)
     process.stderr.write(
       `Vitest workers: ${workers.maxWorkers} (${workers.source})\n`,
     );
