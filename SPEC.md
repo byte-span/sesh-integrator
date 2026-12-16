@@ -811,8 +811,12 @@ is read-only and exposes the stored diagnosis for a later session. Release the
 repository lock before invoking a read-only investigation with the session's harness.
 Validate its response against a narrow schema; deterministic code captures
 evidence, fingerprints recurrence, and enforces safety, but does not maintain a
-failure-classification rule tree. An unavailable or invalid investigation
-stores a neutral fallback diagnosis.
+failure-classification rule tree. A close but invalid answer is shortened or
+unwrapped, and an unusable answer is requested once more. An unavailable or
+invalid investigation stores a fallback built only from recorded evidence:
+failing tests and their `file:line` locations, the first error line, whether
+the session changed the failing files, other validations on the machine, and
+the investigation's own failure reason.
 
 ## 11. Out-of-Order Sessions
 

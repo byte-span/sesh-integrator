@@ -17,6 +17,7 @@ import {
   writeSession,
 } from "../src/runtime.js";
 import type { Session } from "../src/types.js";
+import { spawnOutput } from "./fake-program.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -165,7 +166,7 @@ it("supports task CLI lifecycle in a disposable repo, resolves sessions safely, 
       [join(process.cwd(), "dist/cli.js"), ...args],
       { cwd, env, encoding: "utf8", timeout: 15000 },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(code);
+    expect(result.status, spawnOutput(result)).toBe(code);
     return result.stdout + result.stderr;
   };
   git(["init", "-b", "main"]);

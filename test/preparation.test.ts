@@ -96,10 +96,15 @@ describe("validation preparation inference", () => {
     const binDirectory = join(repository, "node_modules/.bin");
     await mkdir(binDirectory, { recursive: true });
     // Like npm's bin links: a script, plus next.cmd on Windows.
-    await writeNodeProgram(
+    const next = await writeNodeProgram(
       join(binDirectory, "next"),
       "require('node:fs').writeFileSync('next-env.d.ts', 'generated\\n')\n",
     );
+    // npx runs next.cmd from the repository through cmd.exe, where %~dp0 can
+    // resolve against the working directory ("Cannot find module ...\next"),
+    // so the launcher names its script by absolute path.
+    if (process.platform === "win32")
+      await writeFile(`${next}.cmd`, `@"${process.execPath}" "${next}" %*\r\n`);
     await writeFile(
       join(repository, "check.mjs"),
       "import { access } from 'node:fs/promises'; await access('next-env.d.ts');\n",

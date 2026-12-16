@@ -1023,6 +1023,6 @@ The queue limits how many commands run, not how many workers each command
 starts. This repository's Vitest config divides the available CPUs by the
 smaller of the effective queue concurrency and the full-validation limit to
 bound `maxWorkers` (15 per run with the default one full validation at a time
-on 16 threads, 7 with two). Override it with `SESH_VITEST_MAX_WORKERS=<1-1024>`; see
+on 16 threads, 7 with two; Windows uses a quarter of that). Override it with `SESH_VITEST_MAX_WORKERS=<1-1024>`; see
 [test workers](build-queue.md#test-workers). Configure equivalent limits in
 other repositories' test runners.

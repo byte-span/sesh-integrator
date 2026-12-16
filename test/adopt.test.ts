@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { Session } from "../src/types.js";
+import { spawnOutput } from "./fake-program.js";
 
 // Each test runs several complete adopt lifecycles through the CLI.
 const roots: string[] = [];
@@ -52,7 +53,7 @@ async function fixture() {
     return {
       code: result.status,
       stdout: result.stdout,
-      output: result.stdout + result.stderr,
+      output: spawnOutput(result),
     };
   };
   const adopt = (args: string[], extra: NodeJS.ProcessEnv = {}) => {

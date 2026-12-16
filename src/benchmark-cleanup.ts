@@ -56,13 +56,7 @@ async function recordCleanupFailure(
         // Cleanup and Git may still be changing the directory.
       }
     }
-    // Executable names, PIDs and parent PIDs only: command arguments can contain secrets.
-    const processes = await run("ps", ["-axo", "pid=,ppid=,comm="], {
-      timeoutMs: 2000,
-    });
-    const gitProcesses = processes.stdout
-      .split("\n")
-      .filter((line) => /(?:^|[/\s])(git(?:-[\w-]+)?|node)$/.test(line.trim()));
+    const gitProcesses = await listGitProcesses();
     const failure = error as NodeJS.ErrnoException;
     await mkdir(destination, { recursive: true });
     await writeFile(
@@ -82,7 +76,8 @@ async function recordCleanupFailure(
           },
           entries,
           entriesLimit: 200,
-          gitProcesses,
+          // null: the process list was unavailable (Windows has no `ps`).
+          gitProcesses: gitProcesses ?? null,
         },
         null,
         2,
@@ -91,5 +86,25 @@ async function recordCleanupFailure(
   } catch {
     // Diagnostics must not replace the original cleanup failure.
     process.stderr.write("Could not write benchmark cleanup diagnostics.\n");
+  }
+}
+
+/**
+ * Git and Node processes that may hold the fixture open, or undefined when
+ * they cannot be listed: the rest of the report is still worth writing.
+ */
+async function listGitProcesses(): Promise<string[] | undefined> {
+  // `ps -axo` is POSIX; Windows has no `ps`, or Git for Windows' different one.
+  if (process.platform === "win32") return undefined;
+  try {
+    // Executable names, PIDs and parent PIDs only: command arguments can contain secrets.
+    const processes = await run("ps", ["-axo", "pid=,ppid=,comm="], {
+      timeoutMs: 2000,
+    });
+    return processes.stdout
+      .split("\n")
+      .filter((line) => /(?:^|[/\s])(git(?:-[\w-]+)?|node)$/.test(line.trim()));
+  } catch {
+    return undefined;
   }
 }
