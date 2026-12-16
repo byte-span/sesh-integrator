@@ -308,8 +308,10 @@ pnpm benchmark:check
 
 It proves begin metadata, exact clean merges, simultaneous serialization, refreshed integration state, contextual conflict resolution, non-precedence of start time, dependencies, validation failure, unresolved conflicts, untouched source worktrees, conservative stale-lock behavior, read-only legacy audit, and both successful and failing read-only doctor checks.
 
-Vitest bounds its workers by the build queue concurrency; set
-`SESH_VITEST_MAX_WORKERS` to override it ([test workers](build-queue.md#test-workers)).
+`pnpm test` sizes Vitest's workers from the build queue and the CPU and memory
+free, and reruns tests that failed only on load (timeouts, `EBUSY`) once with
+fewer workers; set `SESH_VITEST_MAX_WORKERS` to override the count
+([test workers](build-queue.md#test-workers)).
 
 ### Release smoke tests
 
