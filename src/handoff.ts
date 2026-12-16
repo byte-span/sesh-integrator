@@ -2761,8 +2761,102 @@ async function resumeRemotePromotion(
       `Resolve and stage all conflicts before resume: ${remaining.join(", ")}`,
     );
   }
-  await validateRemoteRecoveryAndContinue(repository, session, worktree);
+  const replay = await refreshFailedRemoteReplay(repository, session, worktree);
+  await validateRemoteRecoveryAndContinue(repository, session, replay);
   await completePullRequestPromotion(repository, session);
+}
+
+/**
+ * A preserved remote replay whose validation failed is revalidated unchanged
+ * only while the remote target still points at the commit it merged. When the
+ * target moved on (often with the fix for that failure), the replay is rebuilt
+ * on the newer target in a new session-owned worktree. The failed merge stays
+ * untouched in its worktree and in the session's refresh history, and the
+ * refresh never counts as one of the automatic remote recovery attempts.
+ */
+async function refreshFailedRemoteReplay(
+  repository: RepositoryConfig,
+  session: Session,
+  worktree: string,
+): Promise<string> {
+  const promotion = pullRequestPromotion(repository);
+  const previous = session.remoteRecoveryCommit;
+  const head = session.conflictIntegrationHead;
+  if (
+    !session.validationFailure ||
+    !promotion ||
+    promotion.mode !== "shared-target" ||
+    !previous ||
+    !head
+  )
+    return worktree;
+  const branch = targetBranch(repository);
+  const label = `${promotion.remote}/${branch}`;
+  const fetched = await run(
+    "git",
+    ["fetch", "--no-tags", promotion.remote, `refs/heads/${branch}`],
+    { cwd: repository.path },
+  );
+  if (fetched.code !== 0) {
+    process.stderr.write(
+      `Warning (resume): could not fetch ${label} to check for a newer target; revalidating the preserved replay of ${previous}: ${(fetched.stderr || fetched.stdout).trim()}\n`,
+    );
+    return worktree;
+  }
+  const current = await git(["rev-parse", "FETCH_HEAD"], repository.path);
+  if (current === previous) return worktree;
+  const preserved = `The failed replay of ${previous} is preserved in ${worktree}`;
+  if (
+    (
+      await run("git", ["merge-base", "--is-ancestor", previous, current], {
+        cwd: repository.path,
+      })
+    ).code !== 0
+  )
+    throw new Error(
+      `Remote ${label} moved to ${current}, which does not descend from the failed replay's target ${previous}. Refusing to refresh the replay because rewritten history needs manual inspection; no force push was attempted. ${preserved}`,
+    );
+  const path = join(
+    (await worktreePaths(repository.path)).recoveryWorktrees,
+    session.id,
+    `remote-${Date.now()}-refresh-${(session.remoteRecoveryRefreshHistory?.length ?? 0) + 1}`,
+  );
+  await mkdir(dirname(path), { recursive: true });
+  await git(["worktree", "add", "--detach", path, head], repository.path);
+  const merge = await run("git", ["merge", "--no-ff", "--no-commit", current], {
+    cwd: path,
+  });
+  const conflicted = merge.code === 0 ? [] : await unmergedFiles(path);
+  if (merge.code !== 0 && conflicted.length === 0)
+    throw new Error(
+      `Could not refresh the remote replay from ${previous} to ${current} in ${path}: ${(merge.stderr || merge.stdout).trim()}. ${preserved}`,
+    );
+  if (merge.code === 0 && !(await hasMergeInProgress(path)))
+    throw new Error(
+      `Remote ${label} at ${current} already contains the validated commit ${head}; refusing to refresh the replay from ${previous}. ${preserved}`,
+    );
+  (session.remoteRecoveryRefreshHistory ??= []).push({
+    fromCommit: previous,
+    toCommit: current,
+    refreshedAt: new Date().toISOString(),
+    preservedWorktree: worktree,
+    worktree: path,
+    validationFailure: session.validationFailure,
+  });
+  session.remoteRecoveryWorktree = path;
+  session.integrationWorktreePath = path;
+  session.integrationWorktreeDetached = true;
+  session.remoteRecoveryCommit = current;
+  delete session.validationFailure;
+  await writeSession(session);
+  process.stdout.write(
+    `Refreshed the remote replay of ${session.id} from ${previous} to ${current} (${label} moved on after validation failed). ${preserved}; the rebuilt replay in ${path} runs full validation.\n`,
+  );
+  if (conflicted.length > 0)
+    throw new Error(
+      `Refreshed remote replay from ${previous} to ${current} conflicts: ${conflicted.join(", ")}. Resolve and stage files in ${path}, then run seshx resume from ${session.worktreePath}. ${preserved}`,
+    );
+  return path;
 }
 
 async function validateRemoteRecoveryAndContinue(
@@ -2785,6 +2879,7 @@ async function validateRemoteRecoveryAndContinue(
     },
   );
   recordValidationReruns(session, result.reruns);
+  delete session.validationFailure;
   await assertNoUnstagedChanges(session, worktree);
   await preflightCommitSigning(
     repository,

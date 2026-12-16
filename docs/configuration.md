@@ -311,6 +311,18 @@ never reset, cleaned or aborted, and the staging branch is advanced only when
 no worktree has it checked out; otherwise it fast-forwards to the promoted
 target at the next integration.
 
+When a replay's validation failed, `seshx resume` fetches the remote target
+again. If it still points at the replayed commit, the preserved merge is
+revalidated unchanged. If it moved on to a descendant (for example with a fix
+for the failure), the replay is rebuilt on the newer target in a new `remote-*`
+worktree and fully validated, then promotion continues. The failed merge stays
+untouched in its worktree, the refresh is recorded in the session's
+`remoteRecoveryRefreshHistory`, the output names both commits, and it does not
+count toward the three recovery attempts. A target that does not descend from
+the replayed commit, or a rebuilt merge that conflicts, stops with
+`needs_review` naming both commits; resolve and stage a conflict in the new
+worktree, then resume.
+
 A session that stopped with "Integration worktree is not in the exact clean
 validated state ...; refusing remote recovery" under an older coordinator keeps
 its validated work. Install a coordinator with this behavior, then run
