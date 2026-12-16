@@ -17,14 +17,28 @@ export interface WorkerBudget {
 }
 
 /**
+ * Windows starts processes several times slower than Linux and macOS, and
+ * Git-heavy and CLI tests spawn hundreds of them, so a worker per thread
+ * starves them past their timeouts (15 workers on 16 threads timed out about
+ * 47 tests). Windows runs divide the per-command share by this.
+ */
+const windowsWorkerDivisor = 4;
+
+/**
  * Workers one command may use when `concurrency` such commands can share
  * `cpus` threads at once. It keeps the runner's usual spare thread, so a single
- * command matches Vitest's own default of one fewer worker than CPUs.
+ * command matches Vitest's own default of one fewer worker than CPUs, except
+ * on Windows, which uses a quarter of that (3 workers on 16 threads).
  */
-export function boundedWorkers(cpus: number, concurrency: number): number {
+export function boundedWorkers(
+  cpus: number,
+  concurrency: number,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  const share = Math.max(1, cpus - 1) / Math.max(1, concurrency);
   return Math.max(
     1,
-    Math.floor(Math.max(1, cpus - 1) / Math.max(1, concurrency)),
+    Math.floor(platform === "win32" ? share / windowsWorkerDivisor : share),
   );
 }
 
@@ -37,6 +51,7 @@ export function boundedWorkers(cpus: number, concurrency: number): number {
 export async function resolveTestWorkers(
   env: NodeJS.ProcessEnv = process.env,
   cpus = availableParallelism(),
+  platform: NodeJS.Platform = process.platform,
 ): Promise<WorkerBudget> {
   const override = env[testWorkersVariable]?.trim();
   if (override) {
@@ -77,7 +92,7 @@ export async function resolveTestWorkers(
     // Keep the slot-based bound.
   }
   return {
-    maxWorkers: boundedWorkers(cpus, concurrency),
-    source: `${cpus} CPUs / ${source}`,
+    maxWorkers: boundedWorkers(cpus, concurrency, platform),
+    source: `${cpus} CPUs / ${source}${platform === "win32" ? `; Windows uses 1/${windowsWorkerDivisor}` : ""}`,
   };
 }

@@ -11,6 +11,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { spawnOutput } from "./fake-program.js";
 
 const cli = join(process.cwd(), "dist/cli.js");
 const roots: string[] = [];
@@ -48,7 +49,7 @@ async function fixture(unborn = false) {
       encoding: "utf8",
       timeout: 15000,
     });
-    expect(result.status, result.stdout + result.stderr).toBe(code);
+    expect(result.status, spawnOutput(result)).toBe(code);
     return result.stdout + result.stderr;
   }
   const config = async () =>
@@ -169,7 +170,7 @@ it("serializes concurrent registration and opt-out without losing either", async
   const results = await Promise.all(
     [["register", "--auto-config"], ["disable"]].map(
       (args) =>
-        new Promise<number | null>((resolve, reject) => {
+        new Promise<number | string>((resolve, reject) => {
           const child = spawn(process.execPath, [cli, ...args], {
             cwd: f.repo,
             env: f.env,
@@ -177,7 +178,10 @@ it("serializes concurrent registration and opt-out without losing either", async
             timeout: 15000,
           });
           child.on("error", reject);
-          child.on("close", resolve);
+          // A run stopped by its time limit reports the signal, not null.
+          child.on("close", (code, signal) =>
+            resolve(code ?? `${args[0]} stopped by ${signal}`),
+          );
         }),
     ),
   );
@@ -223,8 +227,11 @@ it("rechecks an opt-out after a waiting integration acquires its lock", async ()
   child.stderr.on("data", (data) => {
     output += String(data);
   });
-  const closed = new Promise<number | null>((resolve, reject) => {
-    child.on("close", resolve);
+  const closed = new Promise<number | string>((resolve, reject) => {
+    // A run stopped by its time limit reports the signal, not null.
+    child.on("close", (code, signal) =>
+      resolve(code ?? `stopped by ${signal}`),
+    );
     child.on("error", reject);
   });
   try {

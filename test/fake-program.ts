@@ -1,4 +1,8 @@
-import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
+import {
+  execFileSync,
+  type ExecFileSyncOptions,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { basename, delimiter, join } from "node:path";
@@ -106,6 +110,19 @@ export function runProgram(
       ...options,
     }),
   );
+}
+
+/**
+ * A child's stdout and stderr, followed by why it did not finish when it
+ * could not: a spawn error such as `spawnSync node ETIMEDOUT` or the signal
+ * that stopped it. Without this, a timed-out CLI reads as exit status null.
+ */
+export function spawnOutput(result: SpawnSyncReturns<string>): string {
+  const problems = [
+    ...(result.error ? [`spawn error: ${result.error.message}`] : []),
+    ...(result.signal ? [`stopped by ${result.signal}`] : []),
+  ];
+  return `${result.stdout ?? ""}${result.stderr ?? ""}${problems.length ? `\n[${problems.join("; ")}]` : ""}`;
 }
 
 /** `text` as a literal in a regular expression, such as a Windows path. */

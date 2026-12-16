@@ -25,6 +25,7 @@ export const outputTailLines = 60;
 export const outputTailBytes = 6 * 1024;
 const logStreamBytes = 8 * 1024 * 1024;
 const maxFailingTests = 20;
+const maxFailureLocations = 10;
 const maxSignatureLength = 200;
 
 export type ValidationOutputEvidence = Pick<
@@ -35,6 +36,7 @@ export type ValidationOutputEvidence = Pick<
   | "logError"
   | "failingTests"
   | "firstErrorLine"
+  | "failureLocations"
 >;
 
 /** Bounded tail of `text`, by line count and UTF-8 size, without partial characters. */
@@ -92,14 +94,15 @@ function normalizeName(line: string): string {
   return line
     .trim()
     .replace(/\s+/g, " ")
-    .replace(/\s+\d+(?:\.\d+)?\s?m?s$/, "")
+    .replace(/\s+\[?\d+(?:\.\d+)?\s?m?s\]?$/, "")
     .slice(0, maxSignatureLength);
 }
 
 const failingTestPatterns: RegExp[] = [
-  // Vitest/Jest failure headings: " FAIL  test/a.test.ts > suite > name".
+  // Vitest/Jest failure headings: " FAIL  test/a.test.ts > suite > name",
+  // optionally after a Vitest project label (" FAIL  |unit| test/a.test.ts").
   // The first token must be a file so other tools' "FAIL <check>" lines differ.
-  /^\s*FAIL\s+(\S+\.[A-Za-z0-9]+(?:\s.*)?)$/,
+  /^\s*FAIL\s+(?:\|[^|\s]+\|\s+)?(\S+\.[A-Za-z0-9]+(?:\s.*)?)$/,
   // Vitest/Jest/Mocha per-test markers.
   /^\s*[×✗✕✖]\s+(\S.*)$/,
   // pytest summary: "FAILED tests/test_a.py::test_b - AssertionError".
@@ -110,13 +113,17 @@ const failingTestPatterns: RegExp[] = [
   /^test\s+(\S+)\s+\.\.\.\s+FAILED$/,
   // TAP/node:test: "not ok 3 - name".
   /^\s*not ok\s+\d+\s+-?\s*(\S.*?)(?:\s+#.*)?$/,
+  // Bun: "(fail) suite > name [1.23ms]".
+  /^\s*\(fail\)\s+(\S.*)$/,
 ];
 
 const errorLinePattern =
   /(?:\berror\b|\bERR!|\bfatal\b|\bexception\b|\bpanic(?:ked)?\b|^\[(?:error|warn)\])/i;
+// Error class names such as "AssertionError:" or "TypeError:".
+const errorClassPattern = /\b[A-Z][A-Za-z]*Error\b/;
 
 /**
- * Extract the failing test names, or else the first error line, from redacted
+ * Extract the failing test names and the first error line from redacted
  * output. Vitest prints failures as both "×" markers and "FAIL" headings; the
  * headings carry the file and are preferred when present.
  */
@@ -135,15 +142,94 @@ export function failureSignature(
       ),
   );
   const names = byPattern.find((set) => set.size > 0);
-  if (names)
-    return { failingTests: [...names].sort().slice(0, maxFailingTests) };
-  const errorLine = [...stderr.split(/\r?\n/), ...stdout.split(/\r?\n/)].find(
+  const errorLine = lines.find(
     (line) =>
-      errorLinePattern.test(line) &&
+      (errorLinePattern.test(line) || errorClassPattern.test(line)) &&
       // pnpm's lifecycle trailer repeats the exit code, not the cause.
       !/ELIFECYCLE|Command failed with exit code/.test(line),
   );
-  return errorLine ? { firstErrorLine: normalizeName(errorLine) } : {};
+  return {
+    ...(names
+      ? { failingTests: [...names].sort().slice(0, maxFailingTests) }
+      : {}),
+    ...(errorLine ? { firstErrorLine: normalizeName(errorLine) } : {}),
+  };
+}
+
+const sourceExtensions =
+  "[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|swift|php|vue|svelte";
+// A line worth scanning names a source file followed by ":<line>" or "(<line>,".
+const locationHint = new RegExp(`\\.(?:${sourceExtensions})(?::\\d|\\(\\d)`);
+const locationPattern = new RegExp(
+  `((?:[A-Za-z]:)?[^\\s()'"\`<>|,:]+\\.(?:${sourceExtensions}))(?::(\\d+)(?::\\d+)?|\\((\\d+),\\d+\\))`,
+  "g",
+);
+const maxLocationLineLength = 500;
+
+/** Whether a repository-relative path is a test file by common conventions. */
+export function isTestPath(path: string): boolean {
+  return (
+    /(?:^|\/)(?:tests?|__tests__|spec)\//i.test(path) ||
+    /[._-](?:test|spec)s?\.[A-Za-z]+$/i.test(path) ||
+    /(?:^|\/)test_[^/]*\.py$/.test(path)
+  );
+}
+
+/**
+ * Source locations ("file:line") named in failure output: stack frames,
+ * Vitest's "❯ file:line" pointers, compiler "file(line,col)" errors. Paths
+ * under `cwd` become repository-relative; dependency frames are dropped. Test
+ * files come first because they name what failed.
+ */
+export function failureLocations(
+  stdout: string,
+  stderr: string,
+  cwd?: string,
+): string[] {
+  const root = cwd ? `${cwd.replaceAll("\\", "/").replace(/\/+$/, "")}/` : "";
+  const fold = (value: string) =>
+    process.platform === "win32" ? value.toLowerCase() : value;
+  const found = new Set<string>();
+  for (const line of `${stderr}\n${stdout}`.split(/\r?\n/)) {
+    if (line.length > maxLocationLineLength || !locationHint.test(line))
+      continue;
+    for (const match of line.matchAll(locationPattern)) {
+      let path = match[1]!.replaceAll("\\", "/");
+      if (root && fold(path).startsWith(fold(root)))
+        path = path.slice(root.length);
+      path = path.replace(/^\.\//, "");
+      if (path.startsWith("//") || /(?:^|\/)node_modules\//.test(path))
+        continue;
+      found.add(`${path}:${match[2] ?? match[3]}`);
+    }
+  }
+  const all = [...found];
+  return [
+    ...all.filter((location) => isTestPath(locationFile(location))),
+    ...all.filter((location) => !isTestPath(locationFile(location))),
+  ].slice(0, maxFailureLocations);
+}
+
+/** The file part of a "file:line" location. */
+export function locationFile(location: string): string {
+  return location.replace(/:\d+$/, "");
+}
+
+const sourceFilePattern = new RegExp(`\\.(?:${sourceExtensions})$`);
+
+/** Files a failure names: failing test files, then failure locations. */
+export function failureFiles(
+  failure: Pick<ValidationFailureRecord, "failingTests" | "failureLocations">,
+): string[] {
+  const files = new Set<string>();
+  // "test/a.test.ts > suite > name" (Vitest), "tests/test_a.py::test_b" (pytest).
+  for (const name of failure.failingTests ?? []) {
+    const file = name.split(/\s+>\s+|::/)[0]!.replaceAll("\\", "/");
+    if (!/\s/.test(file) && sourceFilePattern.test(file)) files.add(file);
+  }
+  for (const location of failure.failureLocations ?? [])
+    files.add(locationFile(location));
+  return [...files];
 }
 
 /**
@@ -169,6 +255,7 @@ export async function captureValidationOutput(
   const stderr = cleanedStderr.text;
   const stdoutTail = boundedTail(stdout);
   const stderrTail = boundedTail(stderr);
+  const locations = failureLocations(stdout, stderr, context.cwd);
   const evidence: ValidationOutputEvidence = {
     exitCode: result.code,
     outputTail: {
@@ -177,6 +264,7 @@ export async function captureValidationOutput(
       truncated: stdoutTail.truncated || stderrTail.truncated,
     },
     ...failureSignature(stdout, stderr),
+    ...(locations.length ? { failureLocations: locations } : {}),
   };
   if (!context.sessionId) return evidence;
   try {
@@ -266,22 +354,58 @@ export function describeQueueLoad(load: QueueLoadNote): string {
   return `${load.running ?? 0} running, ${load.waiting ?? 0} waiting (capacity ${load.capacity ?? "unknown"})${load.bypassed ? `, ${load.bypassed} bypassing the queue` : ""}`;
 }
 
+/**
+ * Other validations on this machine when the command failed: the queue
+ * sample without the failed command itself, which it counts when it ran.
+ */
+export function otherValidations(
+  failure: ValidationFailureRecord,
+): { running: number; waiting: number } | undefined {
+  const load = failure.queueLoad;
+  if (!load || load.unavailable !== undefined) return undefined;
+  const self = failure.exitCode !== undefined ? 1 : 0;
+  return {
+    running: Math.max(0, (load.running ?? 0) + (load.bypassed ?? 0) - self),
+    waiting: load.waiting ?? 0,
+  };
+}
+
+/** The queue sample in words, without the failed command itself. */
+function describeOtherValidations(failure: ValidationFailureRecord): string {
+  const others = otherValidations(failure);
+  if (!others) return "";
+  if (others.running + others.waiting === 0)
+    return "; no other validation running or waiting";
+  return `; other validations: ${others.running} running, ${others.waiting} waiting`;
+}
+
+/** A bounded "a; b; c (+2 more)" list. */
+export function listSome(
+  values: string[],
+  limit = 5,
+  separator = "; ",
+): string {
+  return `${values.slice(0, limit).join(separator)}${values.length > limit ? ` (+${values.length - limit} more)` : ""}`;
+}
+
 /** Preserved evidence of a validation failure as label/value pairs. */
 export function validationFailureEvidence(
   failure: ValidationFailureRecord,
 ): Array<[string, string]> {
   const lines: Array<[string, string]> = [];
   if (failure.failingTests?.length)
+    lines.push(["failing tests", listSome(failure.failingTests)]);
+  if (failure.failureLocations?.length)
     lines.push([
-      "failing tests",
-      `${failure.failingTests.slice(0, 5).join("; ")}${failure.failingTests.length > 5 ? ` (+${failure.failingTests.length - 5} more)` : ""}`,
+      "failure locations",
+      listSome(failure.failureLocations, 5, ", "),
     ]);
-  else if (failure.firstErrorLine)
+  if (failure.firstErrorLine)
     lines.push(["first error line", failure.firstErrorLine]);
   if (failure.queueLoad)
     lines.push([
       "build queue at failure",
-      describeQueueLoad(failure.queueLoad),
+      `${describeQueueLoad(failure.queueLoad)}${describeOtherValidations(failure)}`,
     ]);
   if (failure.logPath) lines.push(["full output log", failure.logPath]);
   else if (failure.logError)

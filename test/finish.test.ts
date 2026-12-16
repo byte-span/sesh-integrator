@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeSession, readSession } from "../src/runtime.js";
 import type { Session } from "../src/types.js";
+import { spawnOutput } from "./fake-program.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -40,7 +41,7 @@ async function fixture() {
       [join(process.cwd(), "dist/cli.js"), ...args],
       { cwd, env, encoding: "utf8", timeout: 15000 },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(code);
+    expect(result.status, spawnOutput(result)).toBe(code);
     return result.stdout + result.stderr;
   };
   git(["init", "-b", "main"]);

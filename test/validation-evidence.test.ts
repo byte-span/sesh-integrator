@@ -23,6 +23,7 @@ import { redactSecrets } from "../src/redaction.js";
 import type { Session, ValidationFailureRecord } from "../src/types.js";
 import {
   boundedTail,
+  failureLocations,
   failureSignature,
   outputTailBytes,
   outputTailLines,
@@ -75,24 +76,35 @@ function failingScript(lines = 200): string {
 
 describe("vitest worker bound", () => {
   it("divides the CPUs between concurrent queued commands", () => {
-    expect(boundedWorkers(16, 1)).toBe(15);
-    expect(boundedWorkers(16, 2)).toBe(7);
-    expect(boundedWorkers(16, 4)).toBe(3);
-    expect(boundedWorkers(8, 64)).toBe(1);
-    expect(boundedWorkers(1, 1)).toBe(1);
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(boundedWorkers(16, 1, platform)).toBe(15);
+      expect(boundedWorkers(16, 2, platform)).toBe(7);
+      expect(boundedWorkers(16, 4, platform)).toBe(3);
+      expect(boundedWorkers(8, 64, platform)).toBe(1);
+      expect(boundedWorkers(1, 1, platform)).toBe(1);
+    }
+    // Windows process start-up is slow enough to keep a quarter of the share.
+    expect(boundedWorkers(16, 1, "win32")).toBe(3);
+    expect(boundedWorkers(32, 1, "win32")).toBe(7);
+    expect(boundedWorkers(16, 2, "win32")).toBe(1);
+    expect(boundedWorkers(4, 1, "win32")).toBe(1);
   });
 
   it("derives the bound from the effective queue concurrency", async () => {
     // test/queue-isolation.ts configures an isolated queue with concurrency 2.
-    expect(await resolveTestWorkers({}, 16)).toEqual({
+    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
       maxWorkers: 7,
       source: "16 CPUs / build queue concurrency 2",
+    });
+    expect(await resolveTestWorkers({}, 32, "win32")).toEqual({
+      maxWorkers: 3,
+      source: "32 CPUs / build queue concurrency 2; Windows uses 1/4",
     });
     await writeFile(
       join(queueRoot(), "config.json"),
       JSON.stringify({ concurrency: 4, waitSeconds: 30 }),
     );
-    expect((await resolveTestWorkers({}, 16)).maxWorkers).toBe(3);
+    expect((await resolveTestWorkers({}, 16, "linux")).maxWorkers).toBe(3);
   });
 
   it("uses the resource-aware estimate for an unlimited or invalid queue", async () => {
@@ -100,20 +112,21 @@ describe("vitest worker bound", () => {
       join(queueRoot(), "config.json"),
       JSON.stringify({ concurrency: "unlimited", waitSeconds: 30 }),
     );
-    const unlimited = await resolveTestWorkers({}, 16);
+    const unlimited = await resolveTestWorkers({}, 16, "linux");
     expect(unlimited.source).toMatch(
       /unlimited build queue; resource-aware estimate \d+/,
     );
     expect(unlimited.maxWorkers).toBeLessThanOrEqual(15);
     await writeFile(join(queueRoot(), "config.json"), "{");
-    expect((await resolveTestWorkers({}, 16)).source).toContain(
+    expect((await resolveTestWorkers({}, 16, "linux")).source).toContain(
       "unreadable build queue settings",
     );
   });
 
   it("honours and validates the environment override", async () => {
+    // The override also replaces the Windows share.
     expect(
-      await resolveTestWorkers({ [testWorkersVariable]: " 5 " }, 16),
+      await resolveTestWorkers({ [testWorkersVariable]: " 5 " }, 16, "win32"),
     ).toEqual({ maxWorkers: 5, source: testWorkersVariable });
     for (const value of ["0", "abc", "2.5", "50%"])
       await expect(
@@ -227,6 +240,37 @@ describe("failure output evidence", () => {
     ).toEqual({});
   });
 
+  it("reads Vitest project labels, Bun results and failure locations", () => {
+    const repo = process.platform === "win32" ? "C:\\work\\repo" : "/work/repo";
+    // Vitest with workspace projects labels each heading with its project.
+    const vitest = [
+      " FAIL  |unit| test/a.test.ts > suite > breaks",
+      "AssertionError: expected 1 to be 2",
+      " ❯ test/a.test.ts:12:5",
+      `    at helper (${join(repo, "src", "math.ts")}:3:9)`,
+      `    at ${join(repo, "node_modules", "vitest", "index.js")}:1:1`,
+    ].join("\n");
+    expect(failureSignature("", vitest)).toEqual({
+      failingTests: ["test/a.test.ts > suite > breaks"],
+      firstErrorLine: "AssertionError: expected 1 to be 2",
+    });
+    expect(failureLocations("", vitest, repo)).toEqual([
+      "test/a.test.ts:12",
+      "src/math.ts:3",
+    ]);
+    const bun = [
+      "error: expect(received).toBe(expected)",
+      `      at <anonymous> (${join(repo, "tests", "b.test.ts")}:111:19)`,
+      "(fail) suite > keeps the key [185.78ms]",
+      "(fail) suite > keeps the key [185.78ms]",
+    ].join("\n");
+    expect(failureSignature("", bun)).toEqual({
+      failingTests: ["suite > keeps the key"],
+      firstErrorLine: "error: expect(received).toBe(expected)",
+    });
+    expect(failureLocations("", bun, repo)).toEqual(["tests/b.test.ts:111"]);
+  });
+
   it("keeps a redacted tail, full log and queue load in the failure record", async () => {
     const root = await temporary("sesh-validation-evidence-");
     vi.stubEnv("SESH_INTEGRATOR_HOME", join(root, "runtime"));
@@ -262,7 +306,8 @@ describe("failure output evidence", () => {
       ],
       queueLoad: { running: 2, waiting: 0, capacity: 2 },
     });
-    expect(record.firstErrorLine).toBeUndefined();
+    // The first error line is kept alongside the failing tests.
+    expect(record.firstErrorLine).toBe("Error: Test timed out in 30000ms.");
     expect(record.outputTail?.truncated).toBe(true);
     expect(record.outputTail?.stdout.split("\n")).toHaveLength(outputTailLines);
     expect(record.outputTail?.stdout).toContain("progress line 199");
@@ -474,6 +519,19 @@ describe("validation failure through the CLI", () => {
     expect(failed.code).toBe(1);
     expect(failed.stderr).toContain("Validation failure evidence");
     expect(failed.stderr).toContain("build queue 1 running, 0 waiting");
+    // Without an automated diagnosis, the summary still names the failure.
+    for (const line of [
+      "Failing tests: test/a.test.ts > suite > breaks under load; test/b.test.ts > other > times out",
+      "First error line: Error: Test timed out in 30000ms.",
+      "Build queue at failure: 1 running, 0 waiting (capacity 2); no other validation running or waiting",
+      "Failing files changed by this session: none (test/a.test.ts, test/b.test.ts unchanged by this session)",
+      "Automated diagnosis failed: Agent investigation disabled by test harness",
+    ])
+      expect(failed.stderr).toContain(`${line}\n`);
+    expect(failed.stderr).toContain(
+      "Fix: This session did not change the failing files (test/a.test.ts, test/b.test.ts)",
+    );
+    expect(failed.stderr).not.toContain("Inspect fingerprint");
 
     const sessionsDir = join(runtime, "sessions");
     const [sessionName] = (await readdir(sessionsDir)).filter((name) =>

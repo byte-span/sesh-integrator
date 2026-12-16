@@ -1253,9 +1253,20 @@ new, user-approved session. Repeated failure fingerprints provide evidence for
 future workflow improvements. A validation failure's fingerprint includes its
 failing test names or first error line, not only its command and exit code. Diagnosis is produced by an ephemeral, read-only,
 schema-validated agent investigation after releasing the repository lock;
-code owns evidence and safety rather than an expanding failure-rule chain. If
-that investigation is unavailable or invalid, the ticket records a neutral
-fallback instead of guessing. The failed session never edits its own policy.
+code owns evidence and safety rather than an expanding failure-rule chain. The
+agent runs in the checkout where the failure happened and may read the full
+validation log. An answer that is close to valid is kept: over-long text is
+shortened and a fenced or wrapped JSON object is unwrapped. An answer that
+still cannot be used is asked for once more; a timeout or failed run is not.
+
+If the investigation still fails, the ticket records a fallback built only
+from recorded evidence instead of guessing: the failing tests, their
+`file:line` locations, the first error line, whether this session changed the
+failing files (`failingFiles` in the ticket), how many other validations were
+running or waiting on the machine, the full log path, and the investigation's
+own failure reason in one line (`investigationError`). The failure summary
+prints the same facts under the cause and fix. The failed session never edits
+its own policy.
 
 ### `reconcile`
 

@@ -97,53 +97,63 @@ describe("full validation turns", () => {
     const first = runValidation([heldCommand(aStarted, aRelease)], cwd, {
       sessionId: "session_a",
     });
-    await until(() => existsSync(aStarted));
-    const second = runValidation([touch(bStarted)], cwd, {
-      sessionId: "session_b",
-    });
-    await until(async () =>
-      (await turns()).some(
-        (e) => e.sessionId === "session_b" && e.state === "waiting",
-      ),
-    );
-
-    // The waiting validation says it is waiting for its turn, and who holds it.
-    const progress = await (async () => {
-      let waitingFor: string | null | undefined;
-      await until(async () => {
-        const record = await readProgress("session_b");
-        waitingFor = record?.steps.find((step) =>
-          step.command.join(" ").includes(bStarted),
-        )?.waitingFor;
-        return !!waitingFor;
+    let second: Promise<unknown> | undefined;
+    try {
+      await until(() => existsSync(aStarted));
+      second = runValidation([touch(bStarted)], cwd, {
+        sessionId: "session_b",
       });
-      return waitingFor!;
-    })();
-    expect(progress).toMatch(
-      /^full validation turn \(#1 in line, 1\/1 running; held by source validation \[session_a, pid \d+\]\)$/,
-    );
-    const status = await statusOutput();
-    expect(status).toContain("full validations: 1 at a time (default)");
-    expect(status).toMatch(
-      /validation turn held: source validation; session session_a/,
-    );
-    expect(status).toMatch(
-      /validation turn waiting: source validation; session session_b/,
-    );
+      await until(async () =>
+        (await turns()).some(
+          (e) => e.sessionId === "session_b" && e.state === "waiting",
+        ),
+      );
 
-    // A lighter command still gets one of the two slots at once.
-    const setupMarker = join(cwd, "setup");
-    await runRequiredCommands([touch(setupMarker)], cwd, "setup");
-    expect(existsSync(setupMarker)).toBe(true);
+      // The waiting validation says it is waiting for its turn, and who holds it.
+      const progress = await (async () => {
+        let waitingFor: string | null | undefined;
+        await until(async () => {
+          const record = await readProgress("session_b");
+          // The command embeds the path as a JSON string literal, which
+          // escapes a Windows path's backslashes.
+          waitingFor = record?.steps.find((step) =>
+            step.command.join(" ").includes(JSON.stringify(bStarted)),
+          )?.waitingFor;
+          return !!waitingFor;
+        });
+        return waitingFor!;
+      })();
+      expect(progress).toMatch(
+        /^full validation turn \(#1 in line, 1\/1 running; held by source validation \[session_a, pid \d+\]\)$/,
+      );
+      const status = await statusOutput();
+      expect(status).toContain("full validations: 1 at a time (default)");
+      expect(status).toMatch(
+        /validation turn held: source validation; session session_a/,
+      );
+      expect(status).toMatch(
+        /validation turn waiting: source validation; session session_b/,
+      );
 
-    await sleep(300);
-    expect(existsSync(bStarted)).toBe(false);
-    await writeFile(aRelease, "");
-    await first;
-    await second;
-    expect(existsSync(bStarted)).toBe(true);
-    expect(await turns()).toEqual([]);
-    expect(await queueEntries()).toEqual([]);
+      // A lighter command still gets one of the two slots at once.
+      const setupMarker = join(cwd, "setup");
+      await runRequiredCommands([touch(setupMarker)], cwd, "setup");
+      expect(existsSync(setupMarker)).toBe(true);
+
+      await sleep(300);
+      expect(existsSync(bStarted)).toBe(false);
+      await writeFile(aRelease, "");
+      await first;
+      await second;
+      expect(existsSync(bStarted)).toBe(true);
+      expect(await turns()).toEqual([]);
+      expect(await queueEntries()).toEqual([]);
+    } finally {
+      // A failed assertion must not leave the held child running in `cwd`,
+      // where Windows cannot remove a directory a process still uses.
+      await writeFile(aRelease, "");
+      await Promise.allSettled([first, second]);
+    }
   }, 30_000);
 
   it("does not take a turn for lightweight tiers or fully cached plans", async () => {
@@ -289,13 +299,13 @@ describe("full validation setting", () => {
 
   it("bounds test workers by the full validations that can overlap", async () => {
     await useDefaultTurns();
-    expect(await resolveTestWorkers({}, 16)).toEqual({
+    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
       maxWorkers: 15,
       source:
         "16 CPUs / build queue concurrency 2; full validations 1 at a time",
     });
     await queueCommand(["configure", "--full-validations", "4"]);
-    expect(await resolveTestWorkers({}, 16)).toEqual({
+    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
       maxWorkers: 7,
       source: "16 CPUs / build queue concurrency 2",
     });

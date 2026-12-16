@@ -475,6 +475,12 @@ export interface Incident {
   fixScope: "instructions" | "project" | "environment" | "user-state";
   investigationSource: "agent" | "fallback";
   investigationError?: string;
+  /**
+   * Files the failure names (failing test files and failure locations),
+   * split by whether this session's commits changed them. Absent when the
+   * failure names no file or the session's changes could not be read.
+   */
+  failingFiles?: { changedBySession: string[]; notChangedBySession: string[] };
   error: string;
   evidence: {
     readyCommit?: string;
@@ -553,8 +559,10 @@ export interface ValidationFailureRecord {
   logError?: string;
   /** Failing test names parsed from the output, when the runner reports them. */
   failingTests?: string[];
-  /** First error line of the output when no failing test names were found. */
+  /** First error line of the output. */
   firstErrorLine?: string;
+  /** "file:line" locations named in the output, test files first. */
+  failureLocations?: string[];
   /** Shared build queue load when the failure was recorded. */
   queueLoad?: QueueLoadNote;
 }
