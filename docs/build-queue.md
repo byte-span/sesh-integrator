@@ -327,11 +327,40 @@ times slower, and the Git-heavy and CLI tests timed out with 15 workers. Post-in
 checks and directly launched runs can still overlap a validation. An
 `unlimited` or unreadable queue setting divides by the resource-aware `auto` estimate,
 because any number of runs may then overlap. The config only reads queue
-settings; it never joins the queue. Each run prints the bound it chose, for
-example `Vitest workers: 7 (16 CPUs / build queue concurrency 2)`.
+settings; it never joins the queue.
 
-To override it, set a whole number from 1 to 1024. An invalid value stops the
-run with an error rather than being ignored:
+That bound is a ceiling. When a run starts, `pnpm test`
+(`scripts/run-tests.mjs`) lowers it to what the machine has free at that
+moment, so a new run never pushes running or queued work harder:
+
+- **Other running commands:** the CPUs are shared equally with the build
+  queue's other running entries (the run's own entry, by its working
+  directory, is not counted).
+- **Free CPU:** at most the idle CPU threads (CPUs minus the 1-minute load
+  average; a half-second idle sample on Windows, which then keeps a quarter).
+- **Free memory:** one worker per 512 MB free after a 1 GB reserve.
+- **Floor:** never fewer than 2 workers, unless the ceiling itself is lower.
+
+Each run prints the count and why into its output (the validation log), for
+example `Vitest workers: 5 (16 CPUs / build queue concurrency 2; 5.6 of 16 CPUs
+free, 9.3 GB memory free, 0 other queue commands running; lowered from 7 by
+free CPU)`. Running `vitest` directly applies the same sizing in
+`vitest.config.ts`.
+
+### Load-only rerun
+
+When a `pnpm test` run fails and every failure is a load symptom (a test or
+hook timeout, the test watchdog, `EBUSY`/`resource busy or locked`, or a file
+"being used by another process"), it reruns just those tests once with half
+the workers. A failed `describe` hook or file-level error reruns its whole file.
+The output says so, for example `Load-only test failures: 2 tests failed only
+on timeout with 7 workers. Rerunning them once with 3 workers.`, then whether
+the rerun passed. Any other failure, an unhandled error, or a failed rerun
+fails validation as before (`Test failures not rerun: <reason>.`).
+
+To override the sizing, set a whole number from 1 to 1024. An invalid value
+stops the run with an error rather than being ignored. A load-only rerun still
+halves an overridden count:
 
 ```sh
 SESH_VITEST_MAX_WORKERS=15 pnpm test

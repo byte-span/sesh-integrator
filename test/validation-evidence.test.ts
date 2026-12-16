@@ -31,6 +31,7 @@ import {
 } from "../src/validation-output.js";
 import {
   boundedWorkers,
+  plannedWorkersVariable,
   resolveTestWorkers,
   testWorkersVariable,
 } from "../src/worker-budget.js";
@@ -90,21 +91,33 @@ describe("vitest worker bound", () => {
     expect(boundedWorkers(4, 1, "win32")).toBe(1);
   });
 
+  // An idle machine leaves the queue-derived ceiling in place.
+  const idle = (cpus: number) => ({
+    freeCpus: cpus,
+    freeMemoryBytes: 64 * 1024 ** 3,
+    otherRunning: 0,
+  });
+
   it("derives the bound from the effective queue concurrency", async () => {
     // test/queue-isolation.ts configures an isolated queue with concurrency 2.
-    expect(await resolveTestWorkers({}, 16, "linux")).toEqual({
+    expect(await resolveTestWorkers({}, 16, "linux", idle(16))).toEqual({
       maxWorkers: 7,
-      source: "16 CPUs / build queue concurrency 2",
+      source:
+        "16 CPUs / build queue concurrency 2; 16.0 of 16 CPUs free, 64.0 GB memory free, 0 other queue commands running",
     });
-    expect(await resolveTestWorkers({}, 32, "win32")).toEqual({
+    expect(await resolveTestWorkers({}, 32, "win32", idle(32))).toMatchObject({
       maxWorkers: 3,
-      source: "32 CPUs / build queue concurrency 2; Windows uses 1/4",
+      source: expect.stringContaining(
+        "32 CPUs / build queue concurrency 2; Windows uses 1/4; ",
+      ),
     });
     await writeFile(
       join(queueRoot(), "config.json"),
       JSON.stringify({ concurrency: 4, waitSeconds: 30 }),
     );
-    expect((await resolveTestWorkers({}, 16, "linux")).maxWorkers).toBe(3);
+    expect(
+      (await resolveTestWorkers({}, 16, "linux", idle(16))).maxWorkers,
+    ).toBe(3);
   });
 
   it("uses the resource-aware estimate for an unlimited or invalid queue", async () => {
@@ -112,15 +125,15 @@ describe("vitest worker bound", () => {
       join(queueRoot(), "config.json"),
       JSON.stringify({ concurrency: "unlimited", waitSeconds: 30 }),
     );
-    const unlimited = await resolveTestWorkers({}, 16, "linux");
+    const unlimited = await resolveTestWorkers({}, 16, "linux", idle(16));
     expect(unlimited.source).toMatch(
       /unlimited build queue; resource-aware estimate \d+/,
     );
     expect(unlimited.maxWorkers).toBeLessThanOrEqual(15);
     await writeFile(join(queueRoot(), "config.json"), "{");
-    expect((await resolveTestWorkers({}, 16, "linux")).source).toContain(
-      "unreadable build queue settings",
-    );
+    expect(
+      (await resolveTestWorkers({}, 16, "linux", idle(16))).source,
+    ).toContain("unreadable build queue settings");
   });
 
   it("honours and validates the environment override", async () => {
@@ -138,11 +151,15 @@ describe("vitest worker bound", () => {
     const config = (await import("../vitest.config.js")).default as unknown as (
       env: unknown,
     ) => Promise<{ test: { maxWorkers: number; setupFiles: string[] } }>;
-    // CI may set an override for the whole run; derive without it here.
+    // CI may set an override for the whole run, and `pnpm test` passes its
+    // planned count; derive without them here. The count depends on the load.
     vi.stubEnv(testWorkersVariable, "");
+    vi.stubEnv(plannedWorkersVariable, "");
     const derived = await config({ command: "serve", mode: "test" });
-    expect(derived.test.maxWorkers).toBe(
-      boundedWorkers(availableParallelism(), 2),
+    const ceiling = boundedWorkers(availableParallelism(), 2);
+    expect(derived.test.maxWorkers).toBeLessThanOrEqual(ceiling);
+    expect(derived.test.maxWorkers).toBeGreaterThanOrEqual(
+      Math.min(2, ceiling),
     );
     expect(derived.test.setupFiles).toEqual([
       "./test/canonical-tmpdir.ts",
@@ -155,6 +172,12 @@ describe("vitest worker bound", () => {
     expect(
       (await config({ command: "serve", mode: "test" })).test.maxWorkers,
     ).toBe(3);
+    // The count `pnpm test` already sized and logged is used as is.
+    vi.stubEnv(testWorkersVariable, "");
+    vi.stubEnv(plannedWorkersVariable, "4");
+    expect(
+      (await config({ command: "serve", mode: "test" })).test.maxWorkers,
+    ).toBe(4);
   });
 });
 

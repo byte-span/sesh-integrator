@@ -1,14 +1,39 @@
-import { availableParallelism } from "node:os";
+import { realpath } from "node:fs/promises";
+import {
+  availableParallelism,
+  cpus as cpuTimes,
+  freemem,
+  loadavg,
+} from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   fullValidationCapacity,
   fullValidationSetting,
+  ownerAlive,
   queueCapacity,
+  queueEntries,
   queueRoot,
   queueSettings,
 } from "./build-queue.js";
 
 /** Environment variable that overrides the derived test worker count. */
 export const testWorkersVariable = "SESH_VITEST_MAX_WORKERS";
+
+/**
+ * Internal: the worker count `scripts/run-tests.mjs` already chose and logged,
+ * so the Vitest config uses it instead of measuring again.
+ */
+export const plannedWorkersVariable = "SESH_VITEST_PLANNED_WORKERS";
+
+/** The count `scripts/run-tests.mjs` planned, if it set a valid one. */
+export function plannedWorkers(
+  env: NodeJS.ProcessEnv = process.env,
+): number | undefined {
+  const value = env[plannedWorkersVariable]?.trim();
+  return value && /^\d+$/.test(value) && Number(value) >= 1
+    ? Number(value)
+    : undefined;
+}
 
 export interface WorkerBudget {
   maxWorkers: number;
@@ -42,16 +67,136 @@ export function boundedWorkers(
   );
 }
 
+/** What the machine has free when a test run starts. */
+export interface MachineLoad {
+  /** Idle CPU threads (CPUs minus the 1-minute load, or a short sample on Windows). */
+  freeCpus: number;
+  /** Memory the OS can give new processes without swapping. */
+  freeMemoryBytes: number;
+  /** Other build-queue commands running now, not counting this run's own. */
+  otherRunning: number;
+}
+
+/** Memory one Vitest worker and the Git and CLI processes its tests start use. */
+export const workerMemoryBytes = 512 * 1024 ** 2;
+/** Memory left for the OS, editors and the runs already going. */
+export const reservedMemoryBytes = 1024 ** 3;
+/** A busy machine still gets this many workers (unless the ceiling is lower). */
+export const minimumWorkers = 2;
+
+const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+
 /**
- * Resolve the test worker bound from the environment override or the shared
- * build queue's effective concurrency. An unlimited (or unreadable) queue uses
- * the queue's resource-aware `auto` estimate, because any number of commands
- * may then run together. This only reads queue settings; it never joins the queue.
+ * Size a run from what is free now, under the queue-derived `ceiling`. It never
+ * goes above the ceiling, so a quiet machine behaves as before, and never below
+ * {@link minimumWorkers}. Other running commands get an equal share of the CPUs;
+ * idle CPU and free memory further limit how hard the new run pushes.
+ */
+export function adaptiveWorkers(
+  ceiling: number,
+  cpus: number,
+  platform: NodeJS.Platform,
+  load: MachineLoad,
+): { maxWorkers: number; detail: string } {
+  const divisor = platform === "win32" ? windowsWorkerDivisor : 1;
+  const limits: Array<[string, number]> = [
+    [
+      `${load.otherRunning} other running`,
+      boundedWorkers(cpus, load.otherRunning + 1, platform),
+    ],
+    ["free CPU", Math.floor(Math.max(0, load.freeCpus) / divisor)],
+    [
+      "free memory",
+      Math.floor(
+        (load.freeMemoryBytes - reservedMemoryBytes) / workerMemoryBytes,
+      ),
+    ],
+  ];
+  let chosen = ceiling;
+  let limitedBy = "";
+  for (const [name, value] of limits)
+    if (value < chosen) {
+      chosen = value;
+      limitedBy = name;
+    }
+  const floor = Math.min(minimumWorkers, ceiling);
+  const maxWorkers = Math.max(floor, chosen);
+  const measured = `${load.freeCpus.toFixed(1)} of ${cpus} CPUs free, ${gib(Math.max(0, load.freeMemoryBytes))} memory free, ${load.otherRunning} other queue command${load.otherRunning === 1 ? "" : "s"} running`;
+  return {
+    maxWorkers,
+    detail:
+      maxWorkers < ceiling
+        ? `${measured}; lowered from ${ceiling} by ${limitedBy}${chosen < floor ? ` (floor ${floor})` : ""}`
+        : measured,
+  };
+}
+
+/** Measure free CPU and memory and count other running queue commands. */
+export async function measureMachineLoad(
+  cpus = availableParallelism(),
+  platform: NodeJS.Platform = process.platform,
+  cwd = process.cwd(),
+): Promise<MachineLoad> {
+  return {
+    freeCpus: await freeCpus(cpus, platform),
+    freeMemoryBytes: freemem(),
+    otherRunning: await otherRunningCommands(cwd),
+  };
+}
+
+async function freeCpus(
+  cpus: number,
+  platform: NodeJS.Platform,
+): Promise<number> {
+  // Windows has no load average; sample how idle the CPUs are for a moment.
+  if (platform !== "win32") return Math.max(0, cpus - loadavg()[0]!);
+  const total = (sample: ReturnType<typeof cpuTimes>) =>
+    sample.reduce(
+      (sum, cpu) => sum + Object.values(cpu.times).reduce((a, b) => a + b, 0),
+      0,
+    );
+  const idle = (sample: ReturnType<typeof cpuTimes>) =>
+    sample.reduce((sum, cpu) => sum + cpu.times.idle, 0);
+  const before = cpuTimes();
+  await delay(500);
+  const after = cpuTimes();
+  const elapsed = total(after) - total(before);
+  if (elapsed <= 0) return cpus;
+  return (cpus * (idle(after) - idle(before))) / elapsed;
+}
+
+/**
+ * Running queue commands other than this run's own entry, which has the run's
+ * working directory. An unreadable queue counts as none.
+ */
+async function otherRunningCommands(cwd: string): Promise<number> {
+  try {
+    const here = await realpath(cwd).catch(() => cwd);
+    const running = (await queueEntries(queueRoot())).filter(
+      (entry) => entry.state === "running" && ownerAlive(entry),
+    );
+    let own = 0;
+    for (const entry of running)
+      if ((await realpath(entry.cwd).catch(() => entry.cwd)) === here) {
+        own = 1;
+        break;
+      }
+    return running.length - own;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Resolve the test worker count: the environment override, or the build
+ * queue's ceiling lowered by what the machine has free now (see
+ * {@link adaptiveWorkers}). Pass `load` to size without measuring.
  */
 export async function resolveTestWorkers(
   env: NodeJS.ProcessEnv = process.env,
   cpus = availableParallelism(),
   platform: NodeJS.Platform = process.platform,
+  load?: MachineLoad,
 ): Promise<WorkerBudget> {
   const override = env[testWorkersVariable]?.trim();
   if (override) {
@@ -62,6 +207,29 @@ export async function resolveTestWorkers(
       );
     return { maxWorkers: value, source: testWorkersVariable };
   }
+  const ceiling = await queueWorkerCeiling(cpus, platform);
+  const sized = adaptiveWorkers(
+    ceiling.maxWorkers,
+    cpus,
+    platform,
+    load ?? (await measureMachineLoad(cpus, platform)),
+  );
+  return {
+    maxWorkers: sized.maxWorkers,
+    source: `${ceiling.source}; ${sized.detail}`,
+  };
+}
+
+/**
+ * The most workers one run may use: the CPUs shared by the build queue's
+ * effective concurrency. An unlimited (or unreadable) queue uses the queue's
+ * resource-aware `auto` estimate, because any number of commands may then run
+ * together. This only reads queue settings; it never joins the queue.
+ */
+export async function queueWorkerCeiling(
+  cpus = availableParallelism(),
+  platform: NodeJS.Platform = process.platform,
+): Promise<WorkerBudget> {
   const estimate = queueCapacity({ concurrency: "auto", waitSeconds: 1 });
   let concurrency: number;
   let source: string;
