@@ -17,6 +17,7 @@ import type {
   CommandResult,
   QueueLoadNote,
   ValidationFailureRecord,
+  ValidationRerun,
 } from "./types.js";
 
 // Bounds keep session records and incidents small while retaining the part of
@@ -210,6 +211,20 @@ export function failureLocations(
   ].slice(0, maxFailureLocations);
 }
 
+/** Whether `file`, relative or absolute, is the repository path `path`. */
+export function samePath(file: string, path: string): boolean {
+  const fold = (value: string) =>
+    process.platform === "win32" ? value.toLowerCase() : value;
+  return fold(file) === fold(path) || fold(file).endsWith(`/${fold(path)}`);
+}
+
+/** The test file a failing test name starts with, if it names one. */
+export function testNameFile(name: string): string | undefined {
+  // "test/a.test.ts > suite > name" (Vitest), "tests/test_a.py::test_b" (pytest).
+  const file = name.split(/\s+>\s+|::/)[0]!.replaceAll("\\", "/");
+  return !/\s/.test(file) && sourceFilePattern.test(file) ? file : undefined;
+}
+
 /** The file part of a "file:line" location. */
 export function locationFile(location: string): string {
   return location.replace(/:\d+$/, "");
@@ -222,10 +237,9 @@ export function failureFiles(
   failure: Pick<ValidationFailureRecord, "failingTests" | "failureLocations">,
 ): string[] {
   const files = new Set<string>();
-  // "test/a.test.ts > suite > name" (Vitest), "tests/test_a.py::test_b" (pytest).
   for (const name of failure.failingTests ?? []) {
-    const file = name.split(/\s+>\s+|::/)[0]!.replaceAll("\\", "/");
-    if (!/\s/.test(file) && sourceFilePattern.test(file)) files.add(file);
+    const file = testNameFile(name);
+    if (file) files.add(file);
   }
   for (const location of failure.failureLocations ?? [])
     files.add(locationFile(location));
@@ -388,6 +402,11 @@ export function listSome(
   return `${values.slice(0, limit).join(separator)}${values.length > limit ? ` (+${values.length - limit} more)` : ""}`;
 }
 
+/** One line naming a test that failed in an unchanged file and passed on rerun. */
+export function describeValidationRerun(rerun: ValidationRerun): string {
+  return `Flaky test passed on rerun (${rerun.phase} validation): ${rerun.test} in ${rerun.file}${rerun.firstError ? `; first error: ${rerun.firstError}` : ""}`;
+}
+
 /** Preserved evidence of a validation failure as label/value pairs. */
 export function validationFailureEvidence(
   failure: ValidationFailureRecord,
@@ -406,6 +425,12 @@ export function validationFailureEvidence(
     lines.push([
       "build queue at failure",
       `${describeQueueLoad(failure.queueLoad)}${describeOtherValidations(failure)}`,
+    ]);
+  const rerun = failure.unchangedFileRerun;
+  if (rerun)
+    lines.push([
+      "rerun of unchanged failing files",
+      `${rerun.outcome === "failed" ? `failed again (exit ${rerun.exitCode ?? "unknown"})` : "exited 0 without naming every file"}: ${rerun.command.join(" ")}${rerun.failingTests?.length ? `; failing tests: ${listSome(rerun.failingTests, 3)}` : ""}${rerun.firstErrorLine ? `; first error: ${rerun.firstErrorLine}` : ""}${rerun.logPath ? `; full output ${rerun.logPath}` : ""}`,
     ]);
   if (failure.logPath) lines.push(["full output log", failure.logPath]);
   else if (failure.logError)
