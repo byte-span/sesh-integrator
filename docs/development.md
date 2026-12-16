@@ -115,7 +115,13 @@ or dead-owner lock stays blocked for inspection; do not use age alone to reclaim
 it. Even after a dead PID and clean integration worktree are observed, automatic
 removal races with other waiting coordinators, so recovery requires the operator
 to stop contenders, inspect the owner/session and preserved worktree, and remove
-only that verified lock. Empty legacy locks can be removed with `rmdir` from a
+only that verified lock. One exception: `resume` of a local target recovery
+reclaims its own session's dead-PID file lock when the session's recovery
+worktree holds an unfinished merge whose HEAD and MERGE_HEAD are the recorded
+commits, with no unresolved, unstaged or untracked changes and no conflict
+markers. A separate exclusive `<lock>.reclaim` file serializes reclaimers, the
+owner record is re-read under it before `unlink`, and one line names what was
+removed and why. Any mismatch keeps the lock and names what differs. Empty legacy locks can be removed with `rmdir` from a
 normal terminal; `rmdir` refuses non-empty directories. Never recursively delete
 a lock just to make a command proceed.
 
