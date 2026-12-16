@@ -32,14 +32,18 @@ import type {
   ValidationStep,
   ValidationCommand,
   ValidationFailureRecord,
+  ValidationRerun,
 } from "./types.js";
+import { planUnchangedFileRerun, rerunPassed } from "./unchanged-file-rerun.js";
 import { validationCommandValue } from "./validation.js";
 import { planProgressStep, type StepHandle } from "./progress.js";
 import { redactSecrets } from "./redaction.js";
 import {
   captureValidationOutput,
   describeQueueLoad,
+  describeValidationRerun,
   sampleQueueLoad,
+  testNameFile,
   type ValidationOutputEvidence,
 } from "./validation-output.js";
 
@@ -174,12 +178,19 @@ export async function runValidation(
      * bypassBuildQueue tier). Inferred preparation still takes a slot.
      */
     queueBypass?: string;
+    /**
+     * Paths the session changed. When given, a failure whose failing tests
+     * are all in other files reruns those files once before it blocks.
+     */
+    changedPaths?: string[];
   } = {},
 ): Promise<{
   cacheHits: number;
   executed: number;
   /** Present only when a source result was reused. */
   sourceReused?: Command[];
+  /** Present only when failing unchanged files passed on rerun. */
+  reruns?: ValidationRerun[];
 }> {
   return withQueueCancellation(async (signal) => {
     const skipped = (fingerprint: string) =>
@@ -237,6 +248,7 @@ export async function runValidation(
       let cacheHits = 0;
       let executed = 0;
       const sourceReused: Command[] = [];
+      const reruns: ValidationRerun[] = [];
       for (const [index, step] of commands.entries()) {
         const group =
           Array.isArray(step) || "command" in step ? [step] : step.parallel;
@@ -270,6 +282,7 @@ export async function runValidation(
               ...options,
               signal,
               progress: handles.get(entry),
+              reruns,
             });
             return { command };
           }),
@@ -291,6 +304,7 @@ export async function runValidation(
         cacheHits,
         executed,
         ...(sourceReused.length > 0 ? { sourceReused } : {}),
+        ...(reruns.length > 0 ? { reruns } : {}),
       };
     }
   });
@@ -330,6 +344,8 @@ async function runValidationCommand(
     phase?: "source" | "integration";
     queueBypass?: string;
     progress?: StepHandle | undefined;
+    changedPaths?: string[] | undefined;
+    reruns?: ValidationRerun[];
   },
 ): Promise<void> {
   const command = validationCommandValue(entry);
@@ -379,17 +395,21 @@ async function runValidationCommand(
           if (result.code === 0) return true;
           const message = `Validation failed (${result.code}): ${command.join(" ")}`;
           if (classification !== "transient" || attempt === maxAttempts) {
-            throw await failure(
-              message,
+            const evidence = await captureValidationOutput(result, {
+              command,
+              cwd,
+              phase: options.phase ?? "source",
               attempt,
-              await captureValidationOutput(result, {
-                command,
-                cwd,
-                phase: options.phase ?? "source",
-                attempt,
-                ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-              }),
-            );
+              ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+            });
+            const rerun = options.changedPaths
+              ? await rerunUnchangedFiles(evidence, options.changedPaths)
+              : undefined;
+            if (rerun === "passed") return true;
+            throw await failure(message, attempt, {
+              ...evidence,
+              ...(rerun ? { unchangedFileRerun: rerun } : {}),
+            });
           }
           throw new Error(message);
         },
@@ -423,10 +443,84 @@ async function runValidationCommand(
     await cancellableDelay(backoff, undefined, { signal: options.signal });
   }
 
+  /**
+   * When every failing test is in a file this session did not change, rerun
+   * only those files once. Returns "passed" (and records each rerun test),
+   * the failed rerun's evidence, or undefined when no rerun was planned.
+   */
+  async function rerunUnchangedFiles(
+    evidence: ValidationOutputEvidence,
+    changedPaths: string[],
+  ): Promise<
+    "passed" | ValidationFailureRecord["unchangedFileRerun"] | undefined
+  > {
+    const plan = planUnchangedFileRerun(command, evidence, changedPaths);
+    if (!plan.rerun) {
+      process.stderr.write(`Failing test files not rerun: ${plan.reason}.\n`);
+      return undefined;
+    }
+    process.stderr.write(
+      `Failing tests are only in files this session did not change (${plan.files.join(", ")}); rerunning those files once: ${plan.command.join(" ")}\n`,
+    );
+    const phase = options.phase ?? "source";
+    const result = await runQueued(
+      plan.command[0],
+      plan.command.slice(1),
+      cwd,
+      `${phase} validation`,
+      options.sessionId,
+      options.queueBypass,
+      options.progress,
+    );
+    const outcome = rerunPassed(result, plan.files);
+    if (outcome === "passed") {
+      const passedAt = new Date().toISOString();
+      for (const test of evidence.failingTests ?? []) {
+        const rerun: ValidationRerun = {
+          phase,
+          command,
+          rerunCommand: plan.command,
+          test,
+          file: testNameFile(test)!,
+          ...(evidence.firstErrorLine
+            ? { firstError: evidence.firstErrorLine }
+            : {}),
+          ...(evidence.logPath ? { logPath: evidence.logPath } : {}),
+          passedAt,
+        };
+        options.reruns?.push(rerun);
+        process.stdout.write(`${describeValidationRerun(rerun)}\n`);
+      }
+      return "passed";
+    }
+    const again = await captureValidationOutput(result, {
+      command: plan.command,
+      cwd,
+      phase,
+      attempt: 2,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    });
+    process.stderr.write(
+      outcome === "failed"
+        ? `Rerun of unchanged failing files failed again (${result.code}); validation fails.\n`
+        : "Rerun of unchanged failing files exited 0 without naming every file it was given; validation fails.\n",
+    );
+    return {
+      command: plan.command,
+      files: plan.files,
+      outcome,
+      exitCode: result.code,
+      ...(again.failingTests ? { failingTests: again.failingTests } : {}),
+      ...(again.firstErrorLine ? { firstErrorLine: again.firstErrorLine } : {}),
+      ...(again.logPath ? { logPath: again.logPath } : {}),
+    };
+  }
+
   async function failure(
     message: string,
     attempts: number,
-    evidence: ValidationOutputEvidence = {},
+    evidence: ValidationOutputEvidence &
+      Pick<ValidationFailureRecord, "unchangedFileRerun"> = {},
   ): Promise<ValidationFailure> {
     // Queue load separates resource contention from a code defect. Output
     // evidence exists only when the command ran to an exit code.

@@ -1,3 +1,5 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// @covers eval/**
 import { expect, it, vi } from "vitest";
 import {
   evaluateScenario,

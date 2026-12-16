@@ -47,6 +47,7 @@
     "pretest": "pnpm build",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
+    "test:full": "pnpm build && node scripts/run-tests.mjs --full",
     "benchmark": "pnpm build && node dist/cli.js benchmark",
     "benchmark:check": "pnpm build && node dist/cli.js benchmark --check",
     "format": "prettier --write \"{src,test}/**/*.ts\" \"*.{json,md}\" \"skill/**/*.md\" \"{smoke,eval}/**/*.{ts,mjs,md}\"",

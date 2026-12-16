@@ -1,0 +1,345 @@
+// @slow-test (see docs/development.md, "Test tiers")
+// Recovery bundles: resuming failed sessions, legacy bundles and integrity.
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  addWorktree,
+  commitFile,
+  createFixture,
+  git,
+  makeRecoveryBundleSnapshotless,
+  removeTemporaryRoots,
+  runCli,
+  runCliOk,
+  sessions,
+  updateConfig,
+} from "./handoff-fixture.js";
+
+afterEach(removeTemporaryRoots);
+
+describe.sequential("sesh-integrator repository workflow", () => {
+  it("recovers an older failed session from its bundle after a newer integration", async () => {
+    const fixture = await createFixture();
+    const older = await addWorktree(fixture, "bundle-older");
+    const newer = await addWorktree(fixture, "bundle-newer");
+    const allowValidation = join(fixture.root, "allow-validation");
+    await runCliOk(fixture, older, [
+      "begin",
+      "--summary",
+      "older bundled task",
+    ]);
+    await runCliOk(fixture, newer, ["begin", "--summary", "newer task"]);
+    commitFile(older, "older.txt", "older\n", "older source");
+    commitFile(newer, "newer.txt", "newer\n", "newer source");
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [
+          process.execPath,
+          "-e",
+          `if(!require('fs').existsSync(${JSON.stringify(allowValidation)}))process.exit(19)`,
+        ],
+      ];
+    });
+
+    const failed = await runCli(fixture, older, [
+      "integrate",
+      "--summary",
+      "older attempted",
+    ]);
+    expect(failed.code).toBe(1);
+    let olderSession = (await sessions(fixture)).find(
+      (item) => item.worktreePath === older,
+    )!;
+    expect(olderSession.recoveryBundle.state).toBe("open");
+    expect(olderSession.recoveryBundle.manifestHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      git(
+        fixture.repo,
+        "show-ref",
+        olderSession.recoveryBundle
+          ? `refs/codex-handoff/recovery/${olderSession.id}/${olderSession.recoveryBundle.attemptId}/source`
+          : "missing",
+      ),
+    ).toContain(olderSession.readyCommit);
+
+    await writeFile(allowValidation, "yes\n");
+    await runCliOk(fixture, newer, [
+      "integrate",
+      "--summary",
+      "newer complete",
+    ]);
+    const oldSharedPath = join(
+      fixture.runtime,
+      "worktrees",
+      olderSession.repositoryId,
+    );
+    git(fixture.repo, "worktree", "remove", "--force", oldSharedPath);
+
+    await runCliOk(fixture, older, ["resume"]);
+    olderSession = (await sessions(fixture)).find(
+      (item) => item.worktreePath === older,
+    )!;
+    expect(olderSession.status).toBe("succeeded");
+    expect(olderSession.recoveryBundle.state).toBe("archived");
+    expect(git(fixture.repo, "show", "main:older.txt")).toBe("older");
+    expect(git(fixture.repo, "show", "main:newer.txt")).toBe("newer");
+    expect(olderSession.integrationWorktreePath).toContain(
+      "recovery-worktrees",
+    );
+  });
+
+  it.each([false, true])(
+    "preserves newer staging conflicts across resume (legacy path: %s)",
+    async (legacyPath) => {
+      const fixture = await createFixture("base\n");
+      const older = await addWorktree(fixture, "recovery-conflict-older");
+      const newer = await addWorktree(fixture, "recovery-conflict-newer");
+      await runCliOk(fixture, older, ["begin", "--summary", "older change"]);
+      await runCliOk(fixture, newer, ["begin", "--summary", "newer change"]);
+      commitFile(older, "shared.txt", "older\n", "older source");
+      commitFile(newer, "shared.txt", "newer\n", "newer source");
+      await updateConfig(fixture, (config) => {
+        config.repositories[0].integrationValidationCommands = [
+          [process.execPath, "-e", "process.exit(19)"],
+        ];
+      });
+      expect(
+        (
+          await runCli(fixture, older, [
+            "integrate",
+            "--summary",
+            "older attempt",
+          ])
+        ).code,
+      ).toBe(1);
+      const oldState = (await sessions(fixture)).find(
+        (item) => item.worktreePath === older,
+      )!;
+      await updateConfig(fixture, (config) => {
+        config.repositories[0].integrationValidationCommands = [];
+      });
+      await runCliOk(fixture, newer, [
+        "integrate",
+        "--summary",
+        "newer complete",
+      ]);
+      const first = await runCli(fixture, older, ["resume"]);
+      expect(first.code).toBe(1);
+      expect(first.stderr).toContain(
+        "Resolve and stage all conflicts before resume",
+      );
+      let pending = (await sessions(fixture)).find(
+        (item) => item.worktreePath === older,
+      )!;
+      const recoveryPath = pending.integrationWorktreePath;
+      expect(recoveryPath).toContain("recovery-worktrees");
+      expect(pending.awaitingConflictResolution).toBe(true);
+      // Model an older coordinator's stale pointer without touching the live merge.
+      if (legacyPath) {
+        pending.integrationWorktreePath = oldState.integrationWorktreePath;
+        pending.awaitingConflictResolution = false;
+        await writeFile(
+          join(fixture.runtime, "sessions", pending.id + ".json"),
+          JSON.stringify(pending),
+        );
+      }
+      await writeFile(join(recoveryPath, "shared.txt"), "partial resolution\n");
+      expect((await runCli(fixture, older, ["resume"])).code).toBe(1);
+      expect(await readFile(join(recoveryPath, "shared.txt"), "utf8")).toBe(
+        "partial resolution\n",
+      );
+      await writeFile(join(recoveryPath, "shared.txt"), "newer\nolder\n");
+      git(recoveryPath, "add", "shared.txt");
+      await writeFile(join(recoveryPath, "keep.txt"), "untracked work\n");
+      const unsafe = await runCli(fixture, older, ["resume"]);
+      expect(unsafe.code).toBe(1);
+      expect(unsafe.stderr).toContain("unstaged or untracked changes");
+      expect(await readFile(join(recoveryPath, "keep.txt"), "utf8")).toBe(
+        "untracked work\n",
+      );
+      git(recoveryPath, "add", "keep.txt");
+      await runCliOk(fixture, older, ["resume"]);
+      pending = (await sessions(fixture)).find(
+        (item) => item.worktreePath === older,
+      )!;
+      expect(pending.status).toBe("succeeded");
+      expect(pending.recoveryCoordinator).toBeDefined();
+      expect(git(fixture.repo, "show", "main:shared.txt")).toBe("newer\nolder");
+      expect(git(fixture.repo, "show", "main:keep.txt")).toBe("untracked work");
+    },
+  );
+
+  it("reconstructs and snapshots a clean snapshotless legacy bundle from the current target", async () => {
+    const fixture = await createFixture();
+    const worktree = await addWorktree(fixture, "legacy-empty-clean");
+    const allowValidation = join(fixture.root, "allow-legacy-validation");
+    await runCliOk(fixture, worktree, [
+      "begin",
+      "--summary",
+      "snapshotless clean recovery",
+    ]);
+    commitFile(worktree, "source.txt", "source\n", "legacy source");
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [
+          process.execPath,
+          "-e",
+          `if(!require('fs').existsSync(${JSON.stringify(allowValidation)}))process.exit(31)`,
+        ],
+      ];
+    });
+    expect(
+      (
+        await runCli(fixture, worktree, [
+          "integrate",
+          "--summary",
+          "legacy clean failed validation",
+        ])
+      ).code,
+    ).toBe(1);
+    await makeRecoveryBundleSnapshotless(fixture, worktree);
+    commitFile(fixture.repo, "target.txt", "advanced\n", "advance target");
+    const advancedTarget = git(fixture.repo, "rev-parse", "main");
+    await writeFile(allowValidation, "yes\n");
+
+    await runCliOk(fixture, worktree, ["resume"]);
+
+    const recovered = (await sessions(fixture)).find(
+      (item) => item.worktreePath === worktree,
+    )!;
+    expect(recovered.status).toBe("succeeded");
+    expect(recovered.targetCommitBeforeIntegration).toBe(advancedTarget);
+    expect(git(fixture.repo, "show", "main:source.txt")).toBe("source");
+    expect(git(fixture.repo, "show", "main:target.txt")).toBe("advanced");
+    const manifest = JSON.parse(
+      await readFile(
+        join(recovered.recoveryBundle.path, "manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(
+      manifest.snapshots.some((item: any) => item.kind === "merged-tree"),
+    ).toBe(true);
+    expect(
+      manifest.snapshots.some((item: any) => item.kind === "staging-commit"),
+    ).toBe(true);
+  });
+
+  it("materializes snapshotless legacy conflicts and accepts staged resolution on repeated resume", async () => {
+    const fixture = await createFixture("base\n");
+    const worktree = await addWorktree(fixture, "legacy-empty-conflict");
+    const allowValidation = join(fixture.root, "allow-conflict-validation");
+    await runCliOk(fixture, worktree, [
+      "begin",
+      "--summary",
+      "snapshotless conflict recovery",
+    ]);
+    commitFile(worktree, "shared.txt", "source\n", "legacy conflict source");
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [
+          process.execPath,
+          "-e",
+          `if(!require('fs').existsSync(${JSON.stringify(allowValidation)}))process.exit(32)`,
+        ],
+      ];
+    });
+    expect(
+      (
+        await runCli(fixture, worktree, [
+          "integrate",
+          "--summary",
+          "legacy conflict failed validation",
+        ])
+      ).code,
+    ).toBe(1);
+    await makeRecoveryBundleSnapshotless(fixture, worktree);
+    commitFile(
+      fixture.repo,
+      "shared.txt",
+      "target\n",
+      "concurrent target advancement",
+    );
+
+    const firstResume = await runCli(fixture, worktree, ["resume"]);
+    expect(firstResume.code).toBe(1);
+    expect(firstResume.stderr).toContain(
+      "Resolve and stage all conflicts before resume",
+    );
+    expect(firstResume.stderr).not.toContain("original conflict index");
+    let pending = (await sessions(fixture)).find(
+      (item) => item.worktreePath === worktree,
+    )!;
+    let recoveryPath = pending.integrationWorktreePath;
+    expect(git(recoveryPath, "diff", "--name-only", "--diff-filter=U")).toBe(
+      "shared.txt",
+    );
+    let manifest = JSON.parse(
+      await readFile(
+        join(pending.recoveryBundle.path, "manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(manifest.snapshots.map((item: any) => item.kind)).toContain(
+      "conflict-index",
+    );
+
+    const secondResume = await runCli(fixture, worktree, ["resume"]);
+    expect(secondResume.code).toBe(1);
+    expect(secondResume.stderr).not.toContain("original conflict index");
+    pending = (await sessions(fixture)).find(
+      (item) => item.worktreePath === worktree,
+    )!;
+    recoveryPath = pending.integrationWorktreePath;
+    await writeFile(join(recoveryPath, "shared.txt"), "target\nsource\n");
+    git(recoveryPath, "add", "shared.txt");
+    await writeFile(allowValidation, "yes\n");
+
+    await runCliOk(fixture, worktree, ["resume"]);
+
+    const recovered = (await sessions(fixture)).find(
+      (item) => item.worktreePath === worktree,
+    )!;
+    expect(recovered.status).toBe("succeeded");
+    expect(git(fixture.repo, "show", "main:shared.txt")).toBe("target\nsource");
+    manifest = JSON.parse(
+      await readFile(
+        join(recovered.recoveryBundle.path, "manifest.json"),
+        "utf8",
+      ),
+    );
+    expect(manifest.snapshots.map((item: any) => item.kind)).toContain(
+      "merged-tree",
+    );
+  });
+
+  it("refuses resume when failure injection corrupts a recovery manifest", async () => {
+    const fixture = await createFixture();
+    const worktree = await addWorktree(fixture, "bundle-corruption");
+    await runCliOk(fixture, worktree, [
+      "begin",
+      "--summary",
+      "bundle integrity",
+    ]);
+    commitFile(worktree, "integrity.txt", "integrity\n", "integrity source");
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [process.execPath, "-e", "process.exit(23)"],
+      ];
+    });
+    const failed = await runCli(fixture, worktree, [
+      "integrate",
+      "--summary",
+      "inject failure",
+    ]);
+    expect(failed.code).toBe(1);
+    const [session] = await sessions(fixture);
+    const manifestPath = join(session.recoveryBundle.path, "manifest.json");
+    await writeFile(manifestPath, `${await readFile(manifestPath, "utf8")} `);
+    const resumed = await runCli(fixture, worktree, ["resume"]);
+    expect(resumed.code).toBe(1);
+    expect(resumed.stderr).toContain("Recovery manifest hash mismatch");
+    expect((await sessions(fixture))[0].status).not.toBe("succeeded");
+  });
+});

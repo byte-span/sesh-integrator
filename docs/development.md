@@ -7,6 +7,7 @@ Commands below run from the repository root unless stated otherwise.
 - [Developing sesh-integrator concurrently](#developing-sesh-integrator-concurrently)
 - [Optional maintainer safeguards](#optional-maintainer-safeguards)
 - [Disposable-repository verification](#disposable-repository-verification)
+- [Test tiers](#test-tiers)
 - [Release smoke tests](#release-smoke-tests)
 - [Performance reporting and benchmarks](#performance-reporting-and-benchmarks)
 - [Real macOS signing reliability](#real-macos-signing-reliability)
@@ -312,6 +313,79 @@ It proves begin metadata, exact clean merges, simultaneous serialization, refres
 free, and reruns tests that failed only on load (timeouts, `EBUSY`) once with
 fewer workers; set `SESH_VITEST_MAX_WORKERS` to override the count
 ([test workers](build-queue.md#test-workers)).
+
+`pnpm test` runs the [test tier](#test-tiers) the change needs. Run
+`pnpm test:full` for every test.
+
+### Test tiers
+
+`pnpm test` picks a tier from the files a change touches, so ticket validation
+stays short on Windows, where Git-heavy tests run several times slower. No test
+leaves the suite: the fast tier only defers slow files unrelated to the change.
+
+- **Fast tier**, the default outside CI: every quick test file, plus each slow
+  file related to a changed path.
+- **Full tier**: every test file.
+
+```bash
+pnpm test                          # the tier the change needs
+pnpm test:full                     # every test
+node scripts/run-tests.mjs --plan  # show the tier and its files, run nothing
+```
+
+The first line of output names the tier and why, for example
+`Test tier: fast (34 quick files, 2 related slow files; 42 slow files skipped)`
+or `Test tier: full (src/lock.ts is locking code)`.
+
+#### When the full suite runs
+
+- In CI (`CI` is set), so every pull request to `dev` or `main` runs it on
+  Linux, macOS and Windows, including the shared `dev` to `main` PR after merges.
+- Before delivery when a change is risky: test tooling, handoff, recovery,
+  locking or validation code, or code every command shares. `FULL_SUITE_TRIGGERS`
+  in `scripts/test-tiers.mjs` lists these paths.
+- When a changed path has no related test and needs none of its own. Paths that
+  need no test are root Markdown files, `docs/`, `LICENSE`, `TASKS.json`,
+  `.gitignore` and `.github/`.
+- When Git finds no base branch or no changes.
+
+#### Slow tests and how they relate to changes
+
+A slow test file creates Git repositories or runs the built CLI end to end. Its
+first line marks it:
+
+```ts
+// @slow-test (see docs/development.md, "Test tiers")
+```
+
+Unmarked files are quick: they need no repository and finish in seconds. A slow
+file runs in the fast tier when a changed path is:
+
+- the test file itself;
+- a module it imports, directly or through a test helper such as
+  `test/handoff-fixture.ts`;
+- `src/<name>.ts` for `test/<name>.test.ts`;
+- a repository path it names, such as
+  `join(process.cwd(), "scripts", "install-skill.sh")`;
+- matched by a `// @covers` line in its header, which lists globs for code it
+  exercises through the CLI, for example `// @covers src/doctor.ts skill/**`.
+
+When you add a test, mark it slow if it creates a repository or runs
+`dist/cli.js`, and add `@covers` for modules it reaches only through the CLI.
+`test/test-tiers.test.mjs` checks that every `@covers` glob still matches a file.
+The repository workflow suite is split by scenario into `test/handoff*.test.ts`
+files so Vitest runs them in parallel; their shared fixtures live in
+`test/handoff-fixture.ts`.
+
+#### Settings
+
+- `SESH_TEST_TIER=fast`, `full` or `auto` (default): `fast` selects tests even
+  in CI; `full` runs every test.
+- `SESH_TEST_BASE=<ref>`: compare with this ref. By default the base is the
+  nearest of `dev`, `main`, `origin/dev`, `origin/main` and the upstream branch.
+  Uncommitted and untracked files count as changed.
+- Files or filters, such as `pnpm test test/tasks.test.ts`, run Vitest with
+  them, as before.
 
 ### Release smoke tests
 

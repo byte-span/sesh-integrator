@@ -15,6 +15,7 @@ import {
   listSome,
   locationFile,
   otherValidations,
+  samePath,
   validationFailureEvidence,
 } from "./validation-output.js";
 
@@ -156,13 +157,6 @@ async function sessionFailingFiles(
     changedBySession: files.filter(isChanged),
     notChangedBySession: files.filter((file) => !isChanged(file)),
   };
-}
-
-/** Whether `file`, relative or absolute, is the repository path `path`. */
-function samePath(file: string, path: string): boolean {
-  const fold = (value: string) =>
-    process.platform === "win32" ? value.toLowerCase() : value;
-  return fold(file) === fold(path) || fold(file).endsWith(`/${fold(path)}`);
 }
 
 /** One short line: the investigation's own failure reason, for example. */

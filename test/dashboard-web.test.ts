@@ -1,3 +1,4 @@
+// @slow-test (see docs/development.md, "Test tiers")
 import { afterEach, expect, it, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";

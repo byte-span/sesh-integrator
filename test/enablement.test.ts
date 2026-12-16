@@ -1,3 +1,4 @@
+// @slow-test (see docs/development.md, "Test tiers")
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { repoId } from "../src/runtime.js";
 import {

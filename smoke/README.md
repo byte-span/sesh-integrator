@@ -6,8 +6,10 @@
 pnpm test:smoke
 ```
 
-These tests also run automatically under `pnpm test`, including the existing
-Linux/macOS CI matrix. No workflow change or provider credentials are required.
+These tests also run automatically under `pnpm test` in the existing CI
+matrix and under `pnpm test:full`. Outside CI, `pnpm test` runs them when a
+change relates to them ([test tiers](../docs/development.md#test-tiers)). No
+workflow change or provider credentials are required.
 
 - Pack the built release, install its tarball offline with npm into a fresh
   prefix, and invoke the installed `seshx` executable.

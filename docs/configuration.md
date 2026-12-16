@@ -526,6 +526,33 @@ stderr, the path of a full redacted log under `<runtime>/logs/validation/`, the
 failing test names or first error line, and the build queue load at failure
 time. See [failure evidence](build-queue.md#failure-evidence).
 
+#### Rerunning failing files the session did not change
+
+When a session's source or integration validation command fails and every
+failing test is in a file the session did not change, seshx reruns only those
+test files once before the failure blocks. This applies to every repository's
+validation commands:
+
+- The failing tests must be identified with their files (Vitest/Jest `FAIL`
+  headings, pytest `FAILED` lines). If any failing test names no file, or any
+  file the failure names (tests or failure locations) was changed by the
+  session, nothing is rerun and the failure blocks as before.
+- The rerun is the same command with the failing files appended, so the
+  repository's own test runner runs them (`npm` gets `--` first). It runs in
+  the same validation turn, build queue slot and resources; never the full
+  suite.
+- It counts as passed only when it exits 0, reports no failing test and names
+  every file it was given. Validation then passes, and each test is recorded
+  in the session's `validationReruns` (test, file, first error) and shown as a
+  `Flaky test passed on rerun` line in the validation output, `seshx status`
+  and the completion summary, so the flaky test stays visible for a fix.
+- Otherwise validation fails as before. The failure record describes the first
+  run and keeps the rerun's command, outcome, failing tests, first error and
+  log under `unchangedFileRerun`.
+
+Combined integration-batch validation does not rerun; a failed batch already
+falls back to integrating its sessions one at a time.
+
 `validationCache` defaults to `session`: successful commands are reusable only
 for the same Git tree, command fingerprint, platform, architecture, and Node
 version and execution environment in that handoff. Set it to `repository` for content-addressed reuse

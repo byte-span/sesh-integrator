@@ -18,7 +18,10 @@ import { movedRegistrationStatus } from "./moved-repository.js";
 import { targetBranch, targetBranchSource } from "./promotion.js";
 import { pullRequestPromotion } from "./pull-request.js";
 import type { Session } from "./types.js";
-import { validationFailureEvidence } from "./validation-output.js";
+import {
+  describeValidationRerun,
+  validationFailureEvidence,
+} from "./validation-output.js";
 import { describeValidationFiles } from "./validation-files.js";
 import {
   readConfig,
@@ -227,8 +230,13 @@ export async function statusCommand(sessionId?: string): Promise<void> {
       for (const [label, value] of validationFailureEvidence(failure))
         process.stdout.write(`  ${label}: ${value}\n`);
     }
-    if (selected && (session.readyCommit || session.status === "no_changes"))
-      writeCompletionSummary(session);
+    const summarized =
+      selected && (session.readyCommit || session.status === "no_changes");
+    // The completion summary lists them itself.
+    if (!summarized)
+      for (const rerun of session.validationReruns ?? [])
+        process.stdout.write(`  ${describeValidationRerun(rerun)}\n`);
+    if (summarized) writeCompletionSummary(session);
     if (session.awaitingConflictResolution && session.status !== "abandoned") {
       process.stdout.write(
         `  resumable conflict: yes (run seshx resume after resolving and staging)\n`,
