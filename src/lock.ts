@@ -135,8 +135,10 @@ export async function acquireRepoLock(
       }
       if (!recovery.safe) {
         throw new Error(
-          `Stale lock for ${owner.sessionId} has a dead PID, but it was not removed: ${recovery.reason}. ` +
-            `Inspect ${integrationWorktree} and ${lockPath} manually.`,
+          `Stale lock for ${owner.sessionId} has a dead PID, but it was not removed: ${recovery.reason} in ${integrationWorktree}. ` +
+            (owner.sessionId === sessionId
+              ? `Inspect ${integrationWorktree} and ${lockPath} manually.`
+              : `Run seshx resume --session ${owner.sessionId} so the owning session reclaims its own lock, then retry; do not delete ${lockPath} or abort the merge by hand.`),
         );
       }
       throw new Error(

@@ -61,6 +61,7 @@ import {
   LockWaitStopped,
   releaseRepoLock,
   type LockHandle,
+  type StaleMergeExpectation,
 } from "./lock.js";
 import {
   batchLockWatcher,
@@ -1602,6 +1603,7 @@ export async function resumeCommand(
       (await worktreePaths(repository.path)).worktrees,
       session.repositoryId,
     );
+  const staleMerge = await resumeStaleMergeExpectation(repository, session);
   session.waitingForLock = true;
   await writeSession(session);
   let lock: LockHandle | undefined;
@@ -1611,22 +1613,13 @@ export async function resumeCommand(
         session.repositoryId,
         session.id,
         config.lockWaitSeconds,
-        integrationWorktree,
+        // A dead owner's lock is judged by the merge in the session's own
+        // recovery worktree; the shared integration worktree may hold another
+        // session's unfinished merge, which this never touches.
+        staleMerge?.worktree ?? integrationWorktree,
         false,
         undefined,
-        // A run stopped mid local-target recovery leaves its own lock over the
-        // unfinished merge; reclaim it only when that merge is the recorded one.
-        session.recoveryPhase === "local_target" &&
-          session.localTargetRecovery &&
-          !session.localTargetRecovery.resultCommit
-          ? {
-              staleMerge: {
-                worktree: session.localTargetRecovery.worktree,
-                head: session.localTargetRecovery.baseCommit,
-                mergeHead: session.localTargetRecovery.targetCommit,
-              },
-            }
-          : {},
+        staleMerge ? { staleMerge } : {},
       ),
     );
     assertRepositoryEnabled(await readConfig(), repository.gitCommonDir);
@@ -2702,6 +2695,44 @@ async function recoverMovedRemoteTarget(
     throw new Error(session.latestError);
   }
   await validateRemoteRecoveryAndContinue(repository, session, worktree);
+}
+
+/**
+ * The unfinished merge a run of this session may have left under its own
+ * lock when it stopped, so resume can reclaim that lock only over exactly
+ * this merge: mid local-target recovery, or mid remote-target replay (where
+ * the local target may already hold a result).
+ */
+async function resumeStaleMergeExpectation(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<StaleMergeExpectation | undefined> {
+  if (
+    session.recoveryPhase === "local_target" &&
+    session.localTargetRecovery &&
+    !session.localTargetRecovery.resultCommit
+  )
+    return {
+      worktree: session.localTargetRecovery.worktree,
+      head: session.localTargetRecovery.baseCommit,
+      mergeHead: session.localTargetRecovery.targetCommit,
+    };
+  if (
+    session.recoveryPhase === "remote_promotion" &&
+    session.conflictIntegrationHead &&
+    session.remoteRecoveryCommit
+  )
+    return {
+      worktree:
+        session.remoteRecoveryWorktree ??
+        join(
+          (await worktreePaths(repository.path)).worktrees,
+          session.repositoryId,
+        ),
+      head: session.conflictIntegrationHead,
+      mergeHead: session.remoteRecoveryCommit,
+    };
+  return undefined;
 }
 
 async function resumeRemotePromotion(
