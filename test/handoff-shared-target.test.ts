@@ -2,6 +2,7 @@
 // @covers src/pull-request.ts
 // Shared-target promotion: recovery when the remote target moves or diverges.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -312,6 +313,168 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     expect(await readFile(join(canonical, "other.txt"), "utf8")).toBe(
       "other\n",
     );
+  });
+
+  it("reclaims its own dead lock mid remote replay, refusing a mismatched merge and leaving another session's shared merge alone", async () => {
+    // BYT-198: the state BYT-167 left on win-w-dly-480.
+    const fixture = await createFixture();
+    const remote = await configureSharedTargetPromotion(fixture);
+    const fake = await createFakeGh(fixture);
+    await runCliOkWithEnv(
+      fixture,
+      fixture.repo,
+      ["begin", "--summary", "remote replay"],
+      fake.env,
+    );
+    commitFile(fixture.repo, "local.txt", "local\n", "local");
+    const session = (await sessions(fixture))[0]!;
+    const canonical = join(fixture.runtime, "worktrees", session.repositoryId);
+    await mkdir(join(fixture.runtime, "worktrees"), { recursive: true });
+    git(
+      fixture.repo,
+      "worktree",
+      "add",
+      "-b",
+      "sesh-integrator/integration",
+      canonical,
+      "main",
+    );
+    git(canonical, "switch", "-c", "other-session");
+    commitFile(canonical, "other.txt", "other\n", "other session");
+    git(canonical, "switch", "sesh-integrator/integration");
+    git(canonical, "merge", "--no-ff", "--no-commit", "other-session");
+    const otherMergeHead = git(canonical, "rev-parse", "MERGE_HEAD");
+    const otherIndex = git(canonical, "ls-files", "-s");
+    advanceRemote(fixture, remote, "remote.txt", "remote\n");
+    const blocked = await runCli(
+      fixture,
+      fixture.repo,
+      ["integrate", "--summary", "remote replay"],
+      fake.env,
+    );
+    expect(blocked.code, blocked.stderr).toBe(1);
+    // The remote moves during local recovery with a conflicting file, so the
+    // remote replay stops for a staged resolution.
+    const writer = join(fixture.root, "remote-mover");
+    git(fixture.root, "clone", "--branch", "dev", remote, writer);
+    git(writer, "config", "user.name", "Remote User");
+    git(writer, "config", "user.email", "remote@example.com");
+    const marker = join(fixture.root, "remote-moved");
+    const mover = join(fixture.root, "move-remote.cjs");
+    await writeFile(
+      mover,
+      `const fs = require("fs");
+const { execFileSync } = require("child_process");
+if (!fs.existsSync(${JSON.stringify(marker)})) {
+  fs.writeFileSync(${JSON.stringify(marker)}, "moved");
+  const cwd = ${JSON.stringify(writer)};
+  fs.writeFileSync(cwd + "/local.txt", "later\\n");
+  execFileSync("git", ["add", "local.txt"], { cwd });
+  execFileSync("git", ["commit", "-m", "later remote movement"], { cwd });
+  execFileSync("git", ["push", "origin", "dev"], { cwd });
+}
+`,
+    );
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [process.execPath, mover],
+      ];
+    });
+    const conflicted = await runCli(
+      fixture,
+      fixture.repo,
+      ["resume"],
+      fake.env,
+    );
+    expect(conflicted.code).toBe(1);
+    const recovering = (await sessions(fixture))[0]!;
+    expect(recovering.recoveryPhase).toBe("remote_promotion");
+    expect(recovering.localTargetRecovery.resultCommit).toBeTruthy();
+    const recovery = recovering.remoteRecoveryWorktree;
+    expect(recovery).toBeTruthy();
+    await writeFile(join(recovery, "local.txt"), "local\nlater\n");
+    git(recovery, "add", "local.txt");
+    const recoveryMergeHead = git(recovery, "rev-parse", "MERGE_HEAD");
+    // The resuming run was killed: its lock names a dead PID.
+    const lockPath = join(
+      fixture.runtime,
+      "locks",
+      `${recovering.repositoryId}.lock`,
+    );
+    const deadLock = JSON.stringify({
+      pid: 99_999_999,
+      hostname: hostname(),
+      sessionId: recovering.id,
+      acquiredAt: new Date(0).toISOString(),
+      startedAt: new Date(0).toISOString(),
+      token: "stopped-run",
+    });
+    await writeFile(lockPath, deadLock);
+    const recordPath = join(
+      fixture.runtime,
+      "sessions",
+      `${recovering.id}.json`,
+    );
+    const patchRecord = async (mutate: (record: any) => void) => {
+      const record = JSON.parse(await readFile(recordPath, "utf8"));
+      mutate(record);
+      await writeFile(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+    };
+
+    // Another session's begin names the owner and how to recover.
+    const other = join(fixture.root, "other-begin");
+    git(fixture.repo, "worktree", "add", "-b", "other-begin", other, "main");
+    const waiting = await runCli(
+      fixture,
+      other,
+      ["begin", "--summary", "other", "--sync-target"],
+      fake.env,
+    );
+    expect(waiting.code).toBe(1);
+    expect(waiting.stderr).toContain(
+      `Run seshx resume --session ${recovering.id} so the owning session reclaims its own lock`,
+    );
+
+    // A merge that differs from the recorded remote recovery is refused.
+    await patchRecord((record) => {
+      record.remoteRecoveryCommit = otherMergeHead;
+    });
+    const refused = await runCli(fixture, fixture.repo, ["resume"], fake.env);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      `MERGE_HEAD is ${recoveryMergeHead}, expected ${otherMergeHead}`,
+    );
+    expect(await readFile(lockPath, "utf8")).toBe(deadLock);
+    await patchRecord((record) => {
+      record.remoteRecoveryCommit = recoveryMergeHead;
+    });
+
+    const resumed = await runCliOkWithEnv(
+      fixture,
+      fixture.repo,
+      ["resume"],
+      fake.env,
+    );
+
+    expect(resumed.stdout).toContain(
+      `Removed stale lock ${lockPath} of ${recovering.id} (dead pid 99999999`,
+    );
+    const completed = (await sessions(fixture))[0]!;
+    expect(completed.status, completed.latestError).toBe("succeeded");
+    expect(git(remote, "rev-parse", "dev")).toBe(completed.promotedCommit);
+    expect(
+      git(fixture.repo, "show", `${completed.promotedCommit}:local.txt`),
+    ).toBe("local\nlater");
+    expect(await exists(lockPath)).toBe(false);
+    expect(git(canonical, "rev-parse", "MERGE_HEAD")).toBe(otherMergeHead);
+    expect(git(canonical, "ls-files", "-s")).toBe(otherIndex);
+    await runCliOkWithEnv(
+      fixture,
+      other,
+      ["begin", "--summary", "other", "--sync-target"],
+      fake.env,
+    );
+    expect(git(canonical, "rev-parse", "MERGE_HEAD")).toBe(otherMergeHead);
   });
 
   it("preserves a resumable conflict against the freshly fetched shared target", async () => {
