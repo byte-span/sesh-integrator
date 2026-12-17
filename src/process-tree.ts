@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, readlink } from "node:fs/promises";
 
 /** One process from a process-table snapshot. */
 export interface ProcessEntry {
@@ -54,6 +54,28 @@ export async function processSnapshot(): Promise<ProcessEntry[]> {
     }
   }
   return await psSnapshot();
+}
+
+/**
+ * BYT-249: each readable process's working directory, on Linux (/proc); empty
+ * elsewhere. Processes of other users that can't be read are left out.
+ */
+export async function processWorkingDirectories(): Promise<
+  Map<number, string>
+> {
+  const found = new Map<number, string>();
+  if (process.platform !== "linux") return found;
+  const names = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  await Promise.all(
+    names.map(async (name) => {
+      try {
+        found.set(Number(name), await readlink(`/proc/${name}/cwd`));
+      } catch {
+        // Exited meanwhile, or not readable by this user.
+      }
+    }),
+  );
+  return found;
 }
 
 /**

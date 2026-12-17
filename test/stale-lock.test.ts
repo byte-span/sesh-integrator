@@ -211,7 +211,11 @@ it("never touches a lock whose owner is alive", async () => {
 });
 
 /** BYT-240: the owning session's record, as a ticket worker's begin stored it. */
-async function ownerRecord(status: string, id = "session-a") {
+async function ownerRecord(
+  status: string,
+  id = "session-a",
+  extra: Record<string, unknown> = {},
+) {
   await fs.writeFile(
     join(runtimePaths().sessions, `${id}.json`),
     JSON.stringify({
@@ -219,6 +223,8 @@ async function ownerRecord(status: string, id = "session-a") {
       status,
       taskSummary: "BYT-218: Cancelled work",
       branch: "codex/session-a",
+      startedAt: new Date(0).toISOString(),
+      ...extra,
     }),
   );
 }
@@ -252,33 +258,89 @@ it("BYT-240: names the owning ticket and the exact recovery for an unfinished ow
   expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(99_999_999);
 });
 
-it("BYT-240: an abandoned owner's merge is named with its one fix; once it is aborted, the lock is reclaimed", async () => {
+it("BYT-249: a dead abandoned owner's clean merge is saved, aborted and its lock reclaimed", async () => {
   const fixture = await interruptedRecovery();
+  await ownerRecord("abandoned");
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const lock = await acquireRepoLock("repo", "session-b", 0, fixture.worktree);
+  const text = printed(output);
+  expect(text).toContain(
+    `Aborted the unfinished merge of ${fixture.target} into ${fixture.head} in ${fixture.worktree} (1 staged file(s)); its staged result is saved as refs/sesh-integrator/stale-merges/`,
+  );
+  expect(text).toContain(
+    `Removed stale lock ${fixture.lockPath} of session-a (ticket BYT-218, session abandoned; dead pid 99999999`,
+  );
+  expect((await readLockMetadata(fixture.lockPath))?.sessionId).toBe(
+    "session-b",
+  );
+  // The merge is gone; its staged result is kept as a ref and in files.
+  expect(() =>
+    git(fixture.worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD"),
+  ).toThrow();
+  expect(git(fixture.worktree, "status", "--porcelain")).toBe("");
+  const ref =
+    /saved as (refs\/sesh-integrator\/stale-merges\/\S+) and in (.+)\.\n/.exec(
+      text,
+    )!;
+  expect(git(fixture.repo, "show", `${ref[1]}:shared.txt`)).toBe("target");
+  expect(git(fixture.repo, "show", `${ref[1]}:result.txt`)).toBe(
+    "validated result",
+  );
+  const saved = JSON.parse(
+    await fs.readFile(join(ref[2]!, "merge.json"), "utf8"),
+  );
+  expect(saved).toMatchObject({
+    ownerSessionId: "session-a",
+    head: fixture.head,
+    mergeHeads: [fixture.target],
+    stagedFiles: 1,
+  });
+  // No ':' in the folder name, which Windows paths refuse.
+  expect(ref[2]!.slice(runtimePaths().root.length)).not.toContain(":");
+  expect(await fs.readFile(join(ref[2]!, "staged.diff"), "utf8")).toContain(
+    "+target",
+  );
+  await releaseRepoLock(lock);
+});
+
+it("BYT-249: keeps a dead finished owner's merge that has conflicts or that an unfinished session may resume", async () => {
+  const conflicted = await interruptedRecovery(true);
   await ownerRecord("abandoned");
   vi.spyOn(process.stdout, "write").mockReturnValue(true);
   const error = await acquireRepoLock(
     "repo",
     "session-b",
     0,
-    fixture.worktree,
+    conflicted.worktree,
   ).catch((caught: unknown) => caught as Error);
   expect(error.message).toContain(
     "(ticket BYT-218, session abandoned) has a dead PID",
   );
+  expect(error.message).toContain("it has unresolved files (shared.txt)");
   expect(error.message).toContain(
     "Its session is abandoned, so resume cannot reclaim the lock; its branch codex/session-a and commits are untouched.",
   );
   expect(error.message).toContain(
-    `\nFix: Run git -C "${fixture.worktree}" merge --abort`,
+    `\nFix: Run git -C "${conflicted.worktree}" merge --abort`,
   );
-  expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(99_999_999);
-  git(fixture.worktree, "merge", "--abort");
-  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-  const lock = await acquireRepoLock("repo", "session-b", 0, fixture.worktree);
-  expect(printed(output)).toContain("Removed stale lock");
-  expect(printed(output)).toContain("ticket BYT-218, session abandoned");
-  expect((await readLockMetadata(fixture.lockPath))?.sessionId).toBe(
-    "session-b",
+  expect((await readLockMetadata(conflicted.lockPath))?.pid).toBe(99_999_999);
+  expect(git(conflicted.worktree, "rev-parse", "MERGE_HEAD")).toBe(
+    conflicted.target,
   );
-  await releaseRepoLock(lock);
+
+  const resumable = await interruptedRecovery();
+  await ownerRecord("abandoned");
+  await ownerRecord("needs_review", "session-c", {
+    readyCommit: resumable.target,
+    integrationWorktreePath: resumable.worktree,
+  });
+  await expect(
+    acquireRepoLock("repo", "session-b", 0, resumable.worktree),
+  ).rejects.toThrow(
+    `MERGE_HEAD ${resumable.target} is the ready commit of unfinished session session-c (needs_review), which may resume it`,
+  );
+  expect((await readLockMetadata(resumable.lockPath))?.pid).toBe(99_999_999);
+  expect(git(resumable.worktree, "rev-parse", "MERGE_HEAD")).toBe(
+    resumable.target,
+  );
 });

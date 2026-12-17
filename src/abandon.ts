@@ -1,5 +1,14 @@
 import { lstat } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
+import { releaseFinishedSessionEntries } from "./build-queue.js";
+import {
+  describeLockOwner,
+  isProcessAlive,
+  readLockMetadata,
+  reclaimFinishedOwnerLock,
+} from "./lock.js";
+import { worktreePaths } from "./worktree-location.js";
 import {
   assertCompatible,
   terminalStatuses,
@@ -84,6 +93,14 @@ export interface AbandonOptions {
    * `includeUnsaved`.
    */
   supersededBy?: string;
+  /**
+   * BYT-249: the session's task was cancelled (for example a worker's ticket).
+   * Also closes `needs_review` and `validation_pending` sessions, and one
+   * holding the repository lock when that lock's process is gone; its unsaved
+   * work is kept in place. Refused while a process of it may still run or it
+   * has staging or promotion state.
+   */
+  cancelled?: boolean;
 }
 
 export interface AbandonResult {
@@ -199,6 +216,57 @@ export function supersededRefusal(
     return `its worktree has ${audit.facts.uncommittedPaths.length} uncommitted path(s) (${audit.facts.uncommittedPaths.slice(0, 5).join(", ")}) that the superseding session did not deliver. Review them; to close it anyway, rerun with --include-unsaved. They stay in the worktree either way`;
   if (!includeUnsaved && incompleteInspection(audit))
     return `its state could not be fully inspected, so unsaved work cannot be ruled out (${audit.evidence.join("; ")}). To close it anyway, rerun with --include-unsaved`;
+  return undefined;
+}
+
+/**
+ * BYT-249: why a cancelled task's session must not be closed, or undefined
+ * when it may be. Like `supersededRefusal`, staging and promotion state is
+ * refused (later integrations may build on it). Unlike it, the repository
+ * lock and a recorded lock wait are accepted once their process is gone on
+ * this computer, so the lock can be reclaimed afterwards; unsaved work is
+ * accepted and stays in the worktree.
+ */
+export async function cancelledRefusal(
+  session: Session,
+  audit: SessionAudit,
+  locksDirectory: string,
+): Promise<string | undefined> {
+  if (session.status === "abandoned")
+    return `it was already abandoned at ${session.abandonment?.abandonedAt ?? "an unknown time"}`;
+  if (terminalStatuses.includes(session.status))
+    return `it is already finished (${session.status})`;
+  if (!SUPERSEDABLE_STATUSES.includes(session.status))
+    return `its status is ${session.status}; only ${SUPERSEDABLE_STATUSES.join(", ")} sessions are closed as cancelled. Finish or resume its lifecycle with its pinned coordinator instead`;
+  const blocking: string[] = [];
+  if (session.integratedCommit)
+    blocking.push(`staging commit ${session.integratedCommit}`);
+  if (session.promotedCommit)
+    blocking.push(`promoted commit ${session.promotedCommit}`);
+  if (session.recoveryPhase)
+    blocking.push(`recovery phase ${session.recoveryPhase}`);
+  if (session.localTargetRecovery) blocking.push("local target recovery");
+  if (blocking.length)
+    return `it has staging or promotion state (${blocking.join("; ")}); finish or resume its lifecycle with its pinned coordinator instead`;
+  if (session.waitingForLock) {
+    const waiter = session.integrationWait;
+    if (!waiter || waiter.hostname !== hostname() || isProcessAlive(waiter.pid))
+      return "it is recorded as waiting for the repository lock and its process may still run";
+  }
+  if (audit.facts.holdsRepositoryLock) {
+    const owner = await readLockMetadata(
+      join(locksDirectory, `${session.repositoryId}.lock`),
+    );
+    if (
+      !owner ||
+      owner.sessionId !== session.id ||
+      owner.hostname !== hostname() ||
+      isProcessAlive(owner.pid)
+    )
+      return `it holds the repository lock${owner ? ` and its process ${owner.pid} on ${owner.hostname} may still run` : ", whose owner record could not be read"}`;
+  }
+  if (audit.facts.recordLockPresent)
+    return "its session record lock is present; another command may be using it";
   return undefined;
 }
 
@@ -325,11 +393,16 @@ export async function abandonSession(
       audit,
     );
   const supersededBy = options.supersededBy;
-  const refusalFor = (session: Session, audit: SessionAudit) =>
-    supersededBy
-      ? supersededRefusal(session, audit, includeUnsaved)
-      : abandonRefusal(session, audit, includeUnsaved);
-  const initial = refusalFor(preview.session, preview.audit);
+  const cancelled = options.cancelled === true;
+  if (cancelled && supersededBy)
+    throw new Error("--cancelled and --superseded-by cannot be combined");
+  const refusalFor = async (session: Session, audit: SessionAudit) =>
+    cancelled
+      ? await cancelledRefusal(session, audit, context.locksDirectory)
+      : supersededBy
+        ? supersededRefusal(session, audit, includeUnsaved)
+        : abandonRefusal(session, audit, includeUnsaved);
+  const initial = await refusalFor(preview.session, preview.audit);
   if (initial) throw refuse(initial, preview.audit);
   if (supersededBy) {
     const check = await checkSuperseding(
@@ -352,7 +425,7 @@ export async function abandonSession(
         repositoryLockCache: new Map(),
         heldRecordLocks: new Set([sessionId]),
       });
-      const refusal = refusalFor(latest, recheck);
+      const refusal = await refusalFor(latest, recheck);
       if (refusal) throw refuse(refusal, recheck);
       if (
         auditFingerprint(preview.session, preview.audit) !==
@@ -368,10 +441,11 @@ export async function abandonSession(
         if ("refusal" in check) throw refuse(check.refusal, recheck);
         superseding = check.superseding;
       }
-      const includedUnsaved = supersededBy
-        ? !!recheck.facts.uncommittedPaths?.length ||
-          incompleteInspection(recheck)
-        : needsIncludeUnsaved(recheck);
+      const includedUnsaved =
+        supersededBy || cancelled
+          ? !!recheck.facts.uncommittedPaths?.length ||
+            incompleteInspection(recheck)
+          : needsIncludeUnsaved(recheck);
       const abandonment: SessionAbandonment = {
         abandonedAt: new Date().toISOString(),
         reason,
@@ -383,7 +457,7 @@ export async function abandonSession(
       };
       return abandonment;
     },
-    supersededBy ? SUPERSEDABLE_STATUSES : ["active"],
+    supersededBy || cancelled ? SUPERSEDABLE_STATUSES : ["active"],
   );
   return { session, audit: recheck! };
 }
@@ -665,6 +739,7 @@ async function pathExists(path: string): Promise<boolean> {
 const abandonUsage = [
   'Usage: seshx abandon --session <session-id> --reason "..." [--include-unsaved]',
   '       seshx abandon --session <session-id> --superseded-by <session-id> [--reason "..."] [--include-unsaved]',
+  '       seshx abandon --session <session-id> --cancelled --reason "..."',
   '       seshx abandon --all [--repo <path>] [--idle-days <n>] [--bucket <list>] [--include-unsaved] [--apply --reason "..."]',
 ].join("\n");
 const restoreUsage = "Usage: seshx restore --session <session-id>";
@@ -685,6 +760,7 @@ interface AbandonArguments {
   idleDays?: number;
   buckets?: string[];
   supersededBy?: string;
+  cancelled: boolean;
 }
 
 function parseAbandonArguments(args: string[]): AbandonArguments {
@@ -692,6 +768,7 @@ function parseAbandonArguments(args: string[]): AbandonArguments {
     all: false,
     includeUnsaved: false,
     apply: false,
+    cancelled: false,
   };
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
@@ -699,6 +776,8 @@ function parseAbandonArguments(args: string[]): AbandonArguments {
     const hasValue = value !== undefined && !value.startsWith("--");
     if (argument === "--include-unsaved" && !parsed.includeUnsaved)
       parsed.includeUnsaved = true;
+    else if (argument === "--cancelled" && !parsed.cancelled)
+      parsed.cancelled = true;
     else if (argument === "--all" && !parsed.all) parsed.all = true;
     else if (argument === "--apply" && !parsed.apply) parsed.apply = true;
     else if (argument === "--session" && parsed.sessionId === undefined) {
@@ -738,6 +817,10 @@ function parseAbandonArguments(args: string[]): AbandonArguments {
   if (parsed.all && parsed.supersededBy !== undefined)
     throw new Error(
       `--superseded-by closes one session; use it with --session <session-id>, not --all\n${abandonUsage}`,
+    );
+  if (parsed.cancelled && (parsed.all || parsed.supersededBy !== undefined))
+    throw new Error(
+      `--cancelled closes one session; use it with --session <session-id> and --reason, without --all or --superseded-by\n${abandonUsage}`,
     );
   if (parsed.supersededBy !== undefined && parsed.reason === undefined)
     parsed.reason = `Superseded by ${parsed.supersededBy}`;
@@ -795,6 +878,7 @@ export async function abandonCommand(args: string[]): Promise<void> {
       context,
       preview: { session, audit },
       ...(parsed.supersededBy ? { supersededBy: parsed.supersededBy } : {}),
+      ...(parsed.cancelled ? { cancelled: true } : {}),
     });
   } catch (error) {
     if (error instanceof AbandonRefusal && error.audit && error.audit !== audit)
@@ -816,10 +900,63 @@ export async function abandonCommand(args: string[]): Promise<void> {
       ...(abandonment.supersededBy
         ? await supersededLines(saved, abandonment.supersededBy)
         : []),
-      `  preserved: branch ${saved.branch}, worktree ${saved.worktreePath}, commits and recovery evidence. No Git, worktree or file changes were made.`,
+      `  preserved: branch ${saved.branch}, worktree ${saved.worktreePath}, commits and recovery evidence.${parsed.cancelled ? "" : " No Git, worktree or file changes were made."}`,
       `  restore: seshx restore --session ${saved.id}${abandonment.previousStatus === "active" ? "" : ` (returns it to ${abandonment.previousStatus})`}`,
+      ...(parsed.cancelled ? await releaseCancelledLeftovers(saved) : []),
     ]),
   );
+}
+
+/**
+ * BYT-249: after `abandon --cancelled`, the repository lock and build-queue
+ * entries the session's dead processes left are released, with an unfinished
+ * merge in the shared integration worktree saved and aborted first (lock.ts).
+ * Each cleanup, and anything kept, is one line of the output.
+ */
+export async function releaseCancelledLeftovers(
+  session: Session,
+): Promise<string[]> {
+  const lines: string[] = [];
+  const lockPath = join(runtimePaths().locks, `${session.repositoryId}.lock`);
+  const owner = await readLockMetadata(lockPath);
+  if (
+    owner?.sessionId === session.id &&
+    owner.hostname === hostname() &&
+    !isProcessAlive(owner.pid)
+  ) {
+    try {
+      const worktree = join(
+        (await worktreePaths(session.repositoryPath)).worktrees,
+        session.repositoryId,
+      );
+      for (const line of await reclaimFinishedOwnerLock(
+        lockPath,
+        owner,
+        await describeLockOwner(session.id),
+        worktree,
+      ))
+        lines.push(`  cleanup: ${line}`);
+    } catch (error) {
+      lines.push(
+        `  kept: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  try {
+    const queue = await releaseFinishedSessionEntries(session.id);
+    lines.push(...queue.released.map((line) => `  cleanup: ${line}`));
+    lines.push(
+      ...queue.kept.map(
+        (entry) =>
+          `  kept: build queue entry ${entry.id} (pid ${entry.pid}): ${entry.why ?? "not released"}`,
+      ),
+    );
+  } catch (error) {
+    lines.push(
+      `  kept: build queue entries could not be checked: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return lines;
 }
 
 /** What a superseded close verified, kept, and no longer reports. */

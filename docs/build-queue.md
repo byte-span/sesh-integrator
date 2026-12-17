@@ -74,7 +74,10 @@ names its position and capacity. Matching-validation reuse waits
 If a running entry's owner process has exited, waiters fail at once instead of
 waiting out the deadline. The error names each orphaned entry and the exact
 `seshx queue recover <entry-id> --confirmed-stopped` command; see
-[recovery](#cancellation-and-recovery).
+[recovery](#cancellation-and-recovery). An entry whose session is finished and
+whose processes are confirmed gone is released automatically instead, with a
+line saying so; see
+[stale locks and leftovers](commands.md#stale-locks-and-leftovers-of-finished-sessions).
 
 ### Settings file
 
