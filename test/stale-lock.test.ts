@@ -209,3 +209,76 @@ it("never touches a lock whose owner is alive", async () => {
   ).rejects.toThrow("Timed out waiting for repository lock");
   expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(process.ppid);
 });
+
+/** BYT-240: the owning session's record, as a ticket worker's begin stored it. */
+async function ownerRecord(status: string, id = "session-a") {
+  await fs.writeFile(
+    join(runtimePaths().sessions, `${id}.json`),
+    JSON.stringify({
+      id,
+      status,
+      taskSummary: "BYT-218: Cancelled work",
+      branch: "codex/session-a",
+    }),
+  );
+}
+
+const printed = (output: { mock: { calls: unknown[][] } }) =>
+  output.mock.calls.map(([text]) => String(text)).join("");
+
+it("BYT-240: names the owning ticket and the exact recovery for an unfinished owner, without waiting", async () => {
+  const fixture = await interruptedRecovery();
+  await ownerRecord("active");
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const started = Date.now();
+  const error = await acquireRepoLock(
+    "repo",
+    "session-b",
+    900,
+    fixture.worktree,
+  ).catch((caught: unknown) => caught as Error);
+  expect(error).toBeInstanceOf(Error);
+  expect(error.message).toContain(
+    "Stale lock for session-a (ticket BYT-218, session active) has a dead PID 99999999",
+  );
+  expect(error.message).toContain(
+    "\nFix: Run seshx resume --session session-a so the owning session reclaims its own lock, then retry. If ticket BYT-218 was cancelled, run seshx abandon --session session-a",
+  );
+  expect(Date.now() - started).toBeLessThan(30_000);
+  expect(printed(output)).toContain(
+    "session-a (ticket BYT-218, session active) (pid 99999999",
+  );
+  expect(printed(output)).toContain("whose process is no longer running");
+  expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(99_999_999);
+});
+
+it("BYT-240: an abandoned owner's merge is named with its one fix; once it is aborted, the lock is reclaimed", async () => {
+  const fixture = await interruptedRecovery();
+  await ownerRecord("abandoned");
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const error = await acquireRepoLock(
+    "repo",
+    "session-b",
+    0,
+    fixture.worktree,
+  ).catch((caught: unknown) => caught as Error);
+  expect(error.message).toContain(
+    "(ticket BYT-218, session abandoned) has a dead PID",
+  );
+  expect(error.message).toContain(
+    "Its session is abandoned, so resume cannot reclaim the lock; its branch codex/session-a and commits are untouched.",
+  );
+  expect(error.message).toContain(
+    `\nFix: Run git -C "${fixture.worktree}" merge --abort`,
+  );
+  expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(99_999_999);
+  git(fixture.worktree, "merge", "--abort");
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const lock = await acquireRepoLock("repo", "session-b", 0, fixture.worktree);
+  expect(printed(output)).toContain("Removed stale lock");
+  expect(printed(output)).toContain("ticket BYT-218, session abandoned");
+  expect((await readLockMetadata(fixture.lockPath))?.sessionId).toBe(
+    "session-b",
+  );
+  await releaseRepoLock(lock);
+});
