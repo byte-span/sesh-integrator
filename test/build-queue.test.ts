@@ -25,6 +25,7 @@ import {
   queueRoot,
   queueSettings,
   releaseBuildSlot,
+  workloadStopped,
   type QueueEntry,
 } from "../src/build-queue.js";
 import { commandFingerprint, runValidation } from "../src/process.js";
@@ -403,6 +404,103 @@ it("reclaims a dead waiter but preserves dead running ownership until confirmed 
     new AbortController().signal,
   );
   await releaseBuildSlot(recovered);
+});
+it("BYT-249: releases a dead owner's entry by itself once its session is finished and its workload is gone", async () => {
+  await config(1, 1);
+  const runtime = join(queueRoot(), `runtime-${randomUUID()}`);
+  vi.stubEnv("SESH_INTEGRATOR_HOME", runtime);
+  await mkdir(join(runtime, "sessions"), { recursive: true });
+  const session = (status: string) =>
+    writeFile(
+      join(runtime, "sessions", "crashed.json"),
+      JSON.stringify({
+        id: "crashed",
+        status,
+        taskSummary: "BYT-218: Cancelled work",
+        startedAt: "2000-01-01T00:00:00Z",
+      }),
+    );
+  // An unfinished session's orphan still waits for confirmed recovery.
+  await session("needs_review");
+  const kept = await stale("running");
+  await expect(
+    acquireBuildSlot(
+      queueRoot(),
+      "blocked",
+      "test",
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(
+    "(not released automatically: its session is unfinished (ticket BYT-218, session needs_review)",
+  );
+  expect((await queueEntries()).map((e) => e.id)).toEqual([kept.id]);
+  // Once it is abandoned, the next command releases it and says so.
+  await session("abandoned");
+  let output = "";
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    output += String(chunk);
+    return true;
+  });
+  const lease = await acquireBuildSlot(
+    queueRoot(),
+    "after",
+    "test",
+    new AbortController().signal,
+  );
+  expect(output).toContain(
+    `Released build queue entry ${kept.id} (fixture; session crashed, ticket BYT-218, session abandoned; dead pid ${kept.pid}): its session is finished and no process it started is still running. Queue: ${queueRoot()}`,
+  );
+  await releaseBuildSlot(lease);
+  expect(await queueEntries()).toEqual([]);
+  vi.unstubAllEnvs();
+});
+it("BYT-249: keeps a finished session's orphan while a process it started may still run, on Windows and POSIX", async () => {
+  const entry = {
+    pid: 7284,
+    cwd: "C:\\Users\\worker\\.sesh-integrator\\source-worktrees\\x",
+  };
+  const none = async () => new Map<number, string>();
+  const table = (rows: [number, number][]) => async () =>
+    rows.map(([pid, ppid]) => ({ pid, ppid, name: "node.exe", cpuSeconds: 0 }));
+  // Windows keeps the dead parent's PID on a child that still runs.
+  expect(await workloadStopped(entry, table([[9100, 7284]]), none)).toBe(false);
+  expect(await workloadStopped(entry, table([[9100, 4]]), none)).toBe(true);
+  // POSIX: a reparented member of its process group.
+  expect(
+    await workloadStopped(
+      entry,
+      async () => [
+        { pid: 9200, ppid: 1, pgid: 7284, name: "pnpm", cpuSeconds: 0 },
+      ],
+      none,
+    ),
+  ).toBe(false);
+  // Linux: a process working inside its directory.
+  const posix = { pid: 7284, cwd: "/home/worker/wt" };
+  expect(
+    await workloadStopped(
+      posix,
+      table([]),
+      async () => new Map([[9300, "/home/worker/wt/packages/a"]]),
+    ),
+  ).toBe(false);
+  expect(
+    await workloadStopped(
+      posix,
+      table([]),
+      async () => new Map([[9300, "/home/worker/wt2"]]),
+    ),
+  ).toBe(true);
+  // A process table that can't be read confirms nothing.
+  expect(
+    await workloadStopped(
+      posix,
+      async () => {
+        throw new Error("denied");
+      },
+      none,
+    ),
+  ).toBe(false);
 });
 it("refuses recovery of live, foreign and malformed ownership", async () => {
   const lease = await acquireBuildSlot(

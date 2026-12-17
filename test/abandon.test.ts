@@ -374,6 +374,109 @@ it("refuses sessions in lifecycle or recovery state, holding a lock, or finished
   expect(() => validateAbandonReason(" ok ")).not.toThrow();
 });
 
+it("BYT-249: --cancelled closes a cancelled ticket's session and releases the lock and queue entry its dead process left", async () => {
+  const f = await fixture();
+  const base = await f.begin("BYT-218: Cancelled work");
+  const dead = spawnSync(process.execPath, ["-e", "0"]).pid;
+  const owner = (sessionId: string, pid: number) =>
+    JSON.stringify({
+      pid,
+      hostname: hostname(),
+      sessionId,
+      acquiredAt: new Date(0).toISOString(),
+      startedAt: new Date(0).toISOString(),
+    });
+  const repoLock = join(f.runtime, "locks", `${base.repositoryId}.lock`);
+  const queue = process.env.SESH_BUILD_QUEUE_HOME!;
+  await mkdir(join(queue, "entries"), { recursive: true });
+  const entry = "00000000-0000-4000-8000-000000000249";
+  const entryPath = join(queue, "entries", `${entry}.json`);
+
+  // A live lock owner is never touched, needs_review or not.
+  const live = await f.clone(base, "live", { status: "needs_review" });
+  await writeFile(repoLock, owner(live.id, process.pid));
+  const before = await f.raw(live.id);
+  expect(
+    f.run(
+      [
+        "abandon",
+        "--session",
+        live.id,
+        "--cancelled",
+        "--reason",
+        "BYT-218 was cancelled",
+      ],
+      f.repo,
+      1,
+    ),
+  ).toMatch(/holds the repository lock and its process \d+ .* may still run/);
+  expect(await f.raw(live.id)).toBe(before);
+  expect(JSON.parse(await readFile(repoLock, "utf8")).pid).toBe(process.pid);
+
+  // Its dead process left the lock and a running build-queue entry.
+  const review = await f.clone(base, "review", {
+    status: "needs_review",
+    readyCommit: base.startCommit,
+  });
+  await writeFile(repoLock, owner(review.id, dead));
+  await writeFile(
+    entryPath,
+    JSON.stringify({
+      version: 1,
+      id: entry,
+      pid: dead,
+      hostname: hostname(),
+      sessionId: review.id,
+      cwd: review.worktreePath,
+      label: "validate",
+      state: "running",
+      queuedAt: new Date(0).toISOString(),
+    }),
+  );
+  await writeFile(join(review.worktreePath, "draft.txt"), "kept\n");
+  const output = f.run([
+    "abandon",
+    "--session",
+    review.id,
+    "--cancelled",
+    "--reason",
+    "BYT-218 was cancelled",
+  ]);
+  expect(output).toContain(`Abandoned ${review.id} at `);
+  expect(output).toContain("(was needs_review,");
+  expect(output).toContain(
+    `cleanup: Removed stale lock ${repoLock} of ${review.id} (ticket BYT-218, session abandoned; dead pid ${dead}`,
+  );
+  expect(output).toContain(
+    `cleanup: Released build queue entry ${entry} (validate; session ${review.id}, ticket BYT-218, session abandoned; dead pid ${dead})`,
+  );
+  const saved = await f.record(review.id);
+  expect(saved.status).toBe("abandoned");
+  expect(saved.abandonment).toMatchObject({
+    reason: "BYT-218 was cancelled",
+    previousStatus: "needs_review",
+    includedUnsaved: true,
+  });
+  await expect(lstat(repoLock)).rejects.toThrow();
+  await expect(lstat(entryPath)).rejects.toThrow();
+  // Its branch, worktree and unsaved file stay.
+  expect(await readFile(join(review.worktreePath, "draft.txt"), "utf8")).toBe(
+    "kept\n",
+  );
+  // A session with staging state is still refused.
+  const staged = await f.clone(base, "staged", {
+    status: "needs_review",
+    integratedCommit: base.startCommit,
+  });
+  expect(
+    f.run(
+      ["abandon", "--session", staged.id, "--cancelled", "--reason", "x"],
+      f.repo,
+      1,
+    ),
+  ).toContain("staging or promotion state");
+});
+
 it("requires --include-unsaved for uncommitted or unintegrated work", async () => {
   const f = await fixture();
   const dirty = await f.begin("Dirty");
