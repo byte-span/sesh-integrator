@@ -265,6 +265,18 @@ export interface LocalTargetRecovery {
   worktree: string;
   resolvedCommit?: string;
   resultCommit?: string;
+  /**
+   * Set when `resume` rebuilt this attempt because the local target advanced
+   * past a snapshot that had failed validation: the target commit that stale
+   * snapshot merged, the target commit this attempt merges, and when.
+   */
+  rebuild?: LocalTargetRebuild;
+}
+
+export interface LocalTargetRebuild {
+  previousTargetCommit: string;
+  targetCommit: string;
+  rebuiltAt: string;
 }
 
 /**

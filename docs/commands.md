@@ -43,7 +43,7 @@ seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch]
 seshx commit --message "Implement feature" [--session <session-id>]
 seshx validate [--session <session-id>] [--progress-json]
 seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--progress-json]
-seshx resume [--session <session-id>] [--progress-json]
+seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
 seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
 seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness <name>] [--policy-file <path>] [--sync-target] [--json]
 seshx guidance cloud-sandbox
@@ -700,6 +700,18 @@ the recovery recorded when it started:
 
 Stale recovery worktrees are preserved in every case.
 
+A recovery snapshot that failed validation is replayed unchanged while the
+local target stays where it was. When the target has advanced past the commit
+the snapshot merged, such as with a fix for a file the session never changed,
+`resume` rebuilds the reconciliation instead: the stale snapshot moves to
+`localTargetRecoveryHistory`, a new recovery worktree merges the current target
+into the session's validated result, and full validation runs. The output names
+both target commits, and `resume --json` and `status --json` report them in
+`session.localTargetRebuild`. A conflict while rebuilding stops with the
+conflicted files named; resolve and stage them in the new worktree, then
+resume. A staged correction passed with `--accept-staged-resolution`, and a
+rewritten target, keep the old snapshot.
+
 A validation failure leaves that session's integration worktree intact, records `validation_pending`, releases the one-shot lock, and exits nonzero so the agent can assess the evidence and resume safely. An unresolved conflict records `needs_review`. Later sessions use detached session-owned integration worktrees when the canonical worktree contains preserved review state, and atomically advance staging only after validation. A failed post-integration command also records `needs_review`, but preserves the already-promoted target commit; its command, exit code, stdout, and stderr remain in the session record for diagnosis. If post-integration commands are configured and the target is not checked out in exactly one clean accessible worktree, promotion remains pending. Post-integration commands are skipped when the ready commit was already present and the staging branch did not advance. The source worktree is never modified.
 
 Every integration validation failure records `validation_pending`, including
@@ -879,8 +891,11 @@ evidence recorded when it was abandoned and any earlier restores.
 
 ### Machine-readable output
 
-`begin --json`, `status --session <id> --json`, `adopt --json` and
-`policy check` print exactly one JSON document on stdout. Human output goes to stderr. This section is the
+`begin --json`, `status --session <id> --json`, `adopt --json`,
+`resume --json` and `policy check` print exactly one JSON document on stdout.
+A failed `resume --session <id> --json` prints the status document with an
+added `error` object (`code`, `message`); without `--session` it prints the
+error document. Human output goes to stderr. This section is the
 canonical description of these formats. Within a schema version, fields may be
 added but never removed or retyped; consumers should ignore unknown fields.
 
@@ -909,6 +924,7 @@ Status document, `sesh-integrator/session-status@1`:
     "awaitingConflictResolution": false,
     "integrationWorktreePath": null,
     "conflictPromptPath": null,
+    "localTargetRebuild": null,
     "rolloutDisposition": "none",
     "rolloutFollowUps": [],
     "integrationBatch": null,
@@ -952,6 +968,7 @@ Status document, `sesh-integrator/session-status@1`:
 | `session.latestError`                                   | Last recorded failure, or `null`.                                                                                                                                                                                                      |
 | `session.awaitingConflictResolution`                    | `true` while a conflict waits to be resolved and staged in `integrationWorktreePath`.                                                                                                                                                  |
 | `session.integrationWorktreePath`, `conflictPromptPath` | Paths for conflict recovery, or `null`.                                                                                                                                                                                                |
+| `session.localTargetRebuild`                            | When the current local target recovery was [rebuilt](#resume) because the target advanced: `previousTargetCommit`, `targetCommit` and `rebuiltAt`; otherwise `null`.                                                                   |
 | `session.rolloutDisposition`, `rolloutFollowUps`        | `none`, `applied`, `automated`, `manual` or `null`; recorded follow-up actions.                                                                                                                                                        |
 | `session.integrationBatch`                              | [Batch](configuration.md#integration-batching) the session led or joined: `id`, `role`, `leaderSessionId`, `members`, `outcome` (`batched`, `isolated`, `excluded`, `released` or `null`), `stagingCommit`; else `null`.               |
 | `session.delivery`                                      | [Recorded delivery rule](configuration.md#what-a-session-records-and-uses), or `null` without a policy.                                                                                                                                |
