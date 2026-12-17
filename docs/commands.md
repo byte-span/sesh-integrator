@@ -61,6 +61,7 @@ seshx sessions audit [--repo <path>] [--idle-days <n>] [--json]
 seshx sessions idle --repo <path>
 seshx abandon --session <session-id> --reason "..." [--include-unsaved]
 seshx abandon --session <session-id> --superseded-by <session-id> [--reason "..."] [--include-unsaved]
+seshx abandon --session <session-id> --cancelled --reason "..."
 seshx abandon --all [--repo <path>] [--idle-days <n>] [--bucket <list>] [--include-unsaved] [--apply --reason "..."]
 seshx restore --session <session-id>
 seshx reconcile [repo-path] [--apply]
@@ -626,6 +627,37 @@ resolve and stage the preserved worktree, then runs `seshx resume` from
 the source worktree. `resume` reacquires the repository lock, verifies the exact
 source commit, integration HEAD, merge target, branch, and resolved index, then
 validates and commits. This default path makes no nested model request.
+
+#### Stale locks and leftovers of finished sessions
+
+A lock whose owner process is gone on this computer is reclaimed by the next
+command that needs it, only when its session is finished (`succeeded`,
+`no_changes`, `abandoned`, or no record) and is not the one asking:
+
+- A clean integration worktree: the lock is removed.
+- An unfinished merge there, with no unresolved files and no unstaged or
+  untracked changes, that no unfinished session may resume (none has a
+  `MERGE_HEAD` as its ready commit and this worktree as its integration
+  worktree): the staged result is saved, the merge is aborted, then the lock is
+  removed. The backup is a ref, `refs/sesh-integrator/stale-merges/<time>-<session>`,
+  pointing at the staged tree, plus `merge.json` and `staged.diff` in
+  `~/.sesh-integrator/stale-merges/<time>-<session>/`. Inspect it with the
+  `git diff` command `merge.json` names.
+- Anything else stops with the exact fix, changing nothing.
+
+An unfinished owner session, or a live owner process, is never touched: the
+error names `seshx resume --session <id>`, or `seshx abandon --session <id>
+--cancelled` when its task was cancelled.
+
+Build-queue command entries left `running` by a dead owner are released the
+same way by the next queued command, once the owner's session record is
+finished and no process it started still runs: none names it as parent or
+process group, and on Linux none works inside its directory. A session with no
+record in this runtime, or a process that may still run, keeps the entry and
+the `queue recover` instructions. Validation turns of dead owners were already
+released at the next turn.
+
+Each cleanup prints one line naming what was removed and where its backup is.
 
 Set `conflictResolutionMode` to `nested-agent` to invoke the session's recorded
 harness for conflict resolution. `nested-codex` remains a compatibility alias
@@ -1198,6 +1230,31 @@ integrate, resume, finish or edit its checklist, so they cannot reopen it. Run
 `abandon` and `restore` with a coordinator that supports them. A coordinator
 that predates abandon and is already running a command for the session may
 still save over the record; abandon only sessions nobody is using.
+
+#### Closing a cancelled task's session
+
+When the task a session works on was cancelled, for example a ticket a worker
+service delivers, close the session and release what its stopped processes
+left:
+
+```bash
+seshx abandon --session <session-id> --cancelled --reason "BYT-218 was cancelled"
+```
+
+It closes `active`, `needs_review` and `validation_pending` sessions, keeping
+uncommitted work in the worktree (no `--include-unsaved` needed). It refuses,
+changing nothing, when the session has a staging or promoted commit, a
+recovery phase or local target recovery, is `ready` or `promotion_pending`,
+holds or waits for the repository lock with a process that may still run, or
+its record lock is present.
+
+After closing it, the repository lock its dead process holds is reclaimed and
+its build-queue entries are released, as described in
+[stale locks and leftovers](#stale-locks-and-leftovers-of-finished-sessions),
+including saving and aborting a merge it left in the integration worktree.
+Each cleanup prints a `cleanup:` line; anything kept prints a `kept:` line
+with the reason. Branches, worktrees and commits stay. `restore` reopens the
+session as before.
 
 #### Batch abandon
 
