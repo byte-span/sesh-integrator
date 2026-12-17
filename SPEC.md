@@ -1274,3 +1274,14 @@ preserves failed snapshots and evidence, and reruns full uncached validation. It
 is restricted to a failed local resolution without a committed result; ordinary
 resume still rejects changed trees. Unstaged edits, unresolved conflicts, changed
 merge parents, and missing recovery worktrees remain stops.
+
+When the local target has advanced past the target commit of a local
+reconciliation snapshot that failed validation, ordinary resume rebuilds rather
+than replaying that snapshot: the stale attempt moves to recovery history, a new
+detached recovery worktree merges the current target into the preserved
+validated result, and full uncached validation runs. The attempt records
+`rebuild` (`previousTargetCommit`, `targetCommit`, `rebuiltAt`), reported in
+resume output and as `session.localTargetRebuild` in JSON status. Rebuild
+conflicts stop for current-agent resolution with the previous worktree kept. An
+unchanged or rewritten target, a committed result, or
+`--accept-staged-resolution` keeps the existing snapshot behaviour.

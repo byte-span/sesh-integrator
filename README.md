@@ -325,4 +325,7 @@ If validation fails after resolving a local target merge, correct and stage the
 reported recovery worktree, then run `seshx resume --accept-staged-resolution`
 from the source worktree. This explicit option keeps the failed resolution and
 validation evidence, snapshots the correction, and reruns full validation before
-promotion. Ordinary `resume` still retries only the preserved tree.
+promotion. Ordinary `resume` retries the preserved tree while the target stays
+put; once the target has advanced, such as with a fix for the failing file, it
+rebuilds the reconciliation from the new target and reports both commits
+([details](docs/commands.md#resume)).
