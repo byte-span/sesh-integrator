@@ -3366,6 +3366,32 @@ async function reconcileLocalTarget(
       state = undefined;
     }
   }
+  // A snapshot that failed validation is replayed unchanged while the target
+  // stays put. When the target has advanced (for example with a fix for a
+  // file this session never changed), rebuild from the current target instead
+  // of failing the same way on every resume. An explicitly staged correction
+  // keeps today's behaviour.
+  let rebuildFrom: string | undefined;
+  if (
+    state &&
+    !acceptStagedResolution &&
+    state.resolvedCommit &&
+    !state.resultCommit &&
+    session.validationFailure
+  ) {
+    const advanced = await localTargetAdvance(repository, session, state);
+    if (advanced) {
+      process.stdout.write(
+        `${session.targetBranch} advanced from ${state.targetCommit} to ${advanced} since ${session.id}'s recovery snapshot failed validation; rebuilding the reconciliation from ${advanced} with full validation. The stale snapshot stays in local target recovery history and ${state.worktree} is preserved.\n`,
+      );
+      session.integratedCommit = state.baseCommit;
+      session.targetCommitBeforeIntegration = state.targetCommit;
+      session.awaitingConflictResolution = false;
+      delete session.validationFailure;
+      rebuildFrom = state.targetCommit;
+      state = undefined;
+    }
+  }
   if (!state) {
     const target = await refCommit(
       repository.path,
@@ -3404,6 +3430,15 @@ async function reconcileLocalTarget(
       targetCommit: target,
       stagingBefore: staging,
       worktree,
+      ...(rebuildFrom
+        ? {
+            rebuild: {
+              previousTargetCommit: rebuildFrom,
+              targetCommit: target,
+              rebuiltAt: new Date().toISOString(),
+            },
+          }
+        : {}),
     };
     session.localTargetRecovery = state;
     session.recoveryPhase = "local_target";
@@ -3564,8 +3599,11 @@ async function reconcileLocalTarget(
       );
       await snapshotRecoveryState(repository, session, worktree);
       await writeSession(session);
+      const rebuilt = state.rebuild
+        ? `Rebuilding onto ${session.targetBranch} at ${state.rebuild.targetCommit} conflicts in ${conflicts.join(", ")}; the previous snapshot's worktree is preserved. `
+        : "";
       throw new Error(
-        `Resolve and stage local target conflicts in ${worktree} using ${session.conflictPromptPath}, then run seshx resume. Do not commit.`,
+        `${rebuilt}Resolve and stage local target conflicts in ${worktree} using ${session.conflictPromptPath}, then run seshx resume. Do not commit.`,
       );
     }
     await assertNoUnstagedChanges(session, worktree);
@@ -3678,6 +3716,32 @@ async function localTargetStagingMove(
   throw new Error(
     `Staging ${repository.integrationBranch} ${staging ? `moved to ${staging}, which no longer contains` : "is missing; it no longer contains"} local target recovery baseline ${state.stagingBefore}, and target ${session.targetBranch}${target ? ` at ${target}` : ""} does not contain validated result ${state.baseCommit}${state.resultCommit ? ` or recovery result ${state.resultCommit}` : ""}. Manual ancestry review required; all recovery inputs retained.`,
   );
+}
+
+/**
+ * Returns the current local target commit when it is a strict descendant of
+ * the target commit the recorded snapshot merged; otherwise undefined, so an
+ * unchanged or rewritten target keeps today's behaviour.
+ */
+async function localTargetAdvance(
+  repository: RepositoryConfig,
+  session: Session,
+  state: LocalTargetRecovery,
+): Promise<string | undefined> {
+  const target = await refCommit(
+    repository.path,
+    `refs/heads/${session.targetBranch}`,
+  );
+  if (!target || target === state.targetCommit) return undefined;
+  const descends =
+    (
+      await run(
+        "git",
+        ["merge-base", "--is-ancestor", state.targetCommit, target],
+        { cwd: repository.path },
+      )
+    ).code === 0;
+  return descends ? target : undefined;
 }
 
 /**

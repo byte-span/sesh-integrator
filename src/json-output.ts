@@ -44,6 +44,9 @@ export function sessionStatusDocument(
       awaitingConflictResolution: session.awaitingConflictResolution ?? false,
       integrationWorktreePath: session.integrationWorktreePath ?? null,
       conflictPromptPath: session.conflictPromptPath ?? null,
+      localTargetRebuild: session.localTargetRecovery?.rebuild
+        ? { ...session.localTargetRecovery.rebuild }
+        : null,
       rolloutDisposition: session.rolloutDisposition ?? null,
       rolloutFollowUps: [...(session.rolloutFollowUps ?? [])],
       integrationBatch: session.integrationBatch
