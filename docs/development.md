@@ -122,7 +122,18 @@ worktree holds an unfinished merge whose HEAD and MERGE_HEAD are the recorded
 commits, with no unresolved, unstaged or untracked changes and no conflict
 markers. A separate exclusive `<lock>.reclaim` file serializes reclaimers, the
 owner record is re-read under it before `unlink`, and one line names what was
-removed and why. Any mismatch keeps the lock and names what differs. Empty legacy locks can be removed with `rmdir` from a
+removed and why. Any mismatch keeps the lock and names what differs.
+
+A second exception (BYT-240): a dead-PID file lock whose owner session is
+finished (`succeeded`, `no_changes`, `abandoned`) or has no record never comes
+back to release it, so a waiting command reclaims it the same way when the
+integration worktree is clean or absent. Every other dead-owner lock fails at
+once instead of waiting: the error names the owner session, its status and the
+ticket its summary starts with (`BYT-218: ...`), then one `Fix:` line: `resume`
+the owner (or `abandon` it when its ticket was cancelled) while it is
+unfinished, or `git merge --abort` in the integration worktree when the finished
+owner left an unfinished merge there; its branch and commits are untouched.
+Empty legacy locks can be removed with `rmdir` from a
 normal terminal; `rmdir` refuses non-empty directories. Never recursively delete
 a lock just to make a command proceed.
 
