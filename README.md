@@ -164,6 +164,8 @@ seshx integrate --summary "Added search and tests" --rollout none
 
 Use your harness identifier: `codex`, `claude`, `antigravity`, or `grok`.
 Start other independent tasks from the original checkout; each gets its own worktree.
+If the target moves while you work, `seshx catch-up --check` shows what arrived and whether it touches your files;
+`seshx catch-up` merges it into your branch before validation. [Catch-up →](docs/commands.md#catch-up)
 
 `--rollout none` means no external setup is needed. For changes requiring manual
 configuration or deployment, use `--rollout manual` with a `--follow-up` that starts with
