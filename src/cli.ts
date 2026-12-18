@@ -64,6 +64,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     ((command === "begin" ||
       command === "status" ||
       command === "adopt" ||
+      command === "integrate" ||
       command === "resume") &&
       rawArgs.includes("--json"));
   // `--progress-json` streams progress events as JSON lines on stdout while
@@ -317,12 +318,28 @@ async function dispatch(
         break;
       case "integrate": {
         const options = parseOptions(args, false);
-        await integrateCommand(
-          options.summary,
-          options.rolloutDisposition,
-          options.rolloutFollowUps,
-          options.sessionId,
-        );
+        try {
+          const integrated = await integrateCommand(
+            options.summary,
+            options.rolloutDisposition,
+            options.rolloutFollowUps,
+            options.sessionId,
+          );
+          if (json) document = sessionStatusDocument(integrated);
+        } catch (error) {
+          // Like resume: a failed integrate of a named session still reports
+          // its record, such as automatic re-integrations, with the error.
+          const failed =
+            json && options.sessionId
+              ? await readSession(options.sessionId)
+              : undefined;
+          if (failed && error && typeof error === "object")
+            (error as { document?: unknown }).document = {
+              ...sessionStatusDocument(failed),
+              error: errorDocument(error, "integrate_failed").error,
+            };
+          throw error;
+        }
         break;
       }
       case "commit": {
@@ -700,7 +717,7 @@ Usage:
   seshx begin --summary "..." [--harness codex|claude|antigravity|grok] [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
   seshx commit --message "..." [--session <session-id>]
   seshx validate [--session <session-id>] [--progress-json]
-  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--progress-json]
+  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--json] [--progress-json]
   seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]

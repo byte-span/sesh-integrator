@@ -4,8 +4,8 @@ import type { TargetSync } from "./sync-target.js";
 import type { Session } from "./types.js";
 
 /**
- * Machine-readable documents printed by `begin --json`, `status --json` and
- * `policy check`. Canonical description: docs/commands.md#machine-readable-output.
+ * Machine-readable documents printed by `begin --json`, `status --json`,
+ * `integrate --json`, `resume --json` and `policy check`. Canonical description: docs/commands.md#machine-readable-output.
  * Fields may be added within a schema version, never removed or retyped.
  */
 export const SESSION_STATUS_SCHEMA = "sesh-integrator/session-status@1";
@@ -47,6 +47,9 @@ export function sessionStatusDocument(
       localTargetRebuild: session.localTargetRecovery?.rebuild
         ? { ...session.localTargetRecovery.rebuild }
         : null,
+      targetReintegrations: (session.targetReintegrations ?? []).map(
+        (item) => ({ ...item }),
+      ),
       rolloutDisposition: session.rolloutDisposition ?? null,
       rolloutFollowUps: [...(session.rolloutFollowUps ?? [])],
       integrationBatch: session.integrationBatch

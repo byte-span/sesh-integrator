@@ -281,13 +281,17 @@ describe.sequential("sesh-integrator repository workflow", () => {
         ],
       ];
     });
-    for (let i = 1; i <= 2; i++) {
-      const r = await runCli(f, worktree, ["resume"]);
-      expect(r.code, r.stderr).toBe(1);
-      expect(r.stderr).toContain("moved unexpectedly");
-      expect(await readFile(counter, "utf8")).toBe(String(i));
-      expect((await sessions(f))[0]!.status).toBe("promotion_pending");
-    }
+    // Resume reconciles once, then re-integrates automatically at most three
+    // times while every validation moves the target again.
+    const r = await runCli(f, worktree, ["resume"]);
+    expect(r.code, r.stderr).toBe(1);
+    expect(r.stderr).toContain("Target main kept moving");
+    expect(await readFile(counter, "utf8")).toBe("4");
+    const moving = (await sessions(f))[0]!;
+    expect(moving.status).toBe("promotion_pending");
+    expect(
+      moving.targetReintegrations.map((item: any) => item.attempt),
+    ).toEqual([1, 2, 3]);
     await updateConfig(f, (c) => {
       c.repositories[0].integrationValidationCommands = [
         [process.execPath, "-e", "process.exit(1)"],
@@ -297,7 +301,7 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect((await runCli(f, worktree, ["resume"])).code).toBe(1);
     const pending = (await sessions(f))[0]!;
     expect(pending.status).toBe("validation_pending");
-    expect(pending.localTargetRecoveryHistory).toHaveLength(2);
+    expect(pending.localTargetRecoveryHistory).toHaveLength(4);
     // Simulate interruption between durable evidence and publishing session pointer.
     const sessionPath = join(f.runtime, "sessions", pending.id + ".json");
     await writeFile(sessionPath, JSON.stringify(previous));
@@ -313,9 +317,8 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(await readFile(join(f.repo, "move2.txt"), "utf8")).toBe("2");
   });
 
-  it("detects concurrent target movement after validation and refuses promotion", async () => {
+  it("re-integrates, revalidates and promotes when the target moves between validation and promotion", async () => {
     const fixture = await createFixture();
-    const originalMain = git(fixture.repo, "rev-parse", "main");
     const worktree = await addWorktree(fixture, "moving-target");
     await runCliOk(fixture, worktree, ["begin", "--summary", "moving target"]);
     const readyCommit = commitFile(
@@ -324,9 +327,16 @@ describe.sequential("sesh-integrator repository workflow", () => {
       "movement\n",
       "movement source",
     );
+    const count = join(fixture.root, "validations");
+    const moved = join(fixture.root, "moved-commit");
+    // The first validation commits to the checked-out target; later ones count.
     await updateConfig(fixture, (config) => {
       config.repositories[0].integrationValidationCommands = [
-        ["git", "update-ref", "refs/heads/main", readyCommit, originalMain],
+        [
+          process.execPath,
+          "-e",
+          `const fs=require('fs'),cp=require('child_process');const c=${JSON.stringify(count)},repo=${JSON.stringify(fixture.repo)};const n=fs.existsSync(c)?Number(fs.readFileSync(c,'utf8'))+1:1;fs.writeFileSync(c,String(n));if(n===1){fs.writeFileSync(repo+'/moved.txt','moved\\n');cp.execFileSync('git',['add','moved.txt'],{cwd:repo});cp.execFileSync('git',['commit','-m','target moved'],{cwd:repo});fs.writeFileSync(${JSON.stringify(moved)},cp.execFileSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).trim());}`,
+        ],
       ];
     });
 
@@ -334,14 +344,28 @@ describe.sequential("sesh-integrator repository workflow", () => {
       "integrate",
       "--summary",
       "movement complete",
+      "--json",
     ]);
 
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("moved unexpectedly");
-    const pending = (await sessions(fixture))[0]!;
-    expect(pending.status).toBe("promotion_pending");
-    expect(git(fixture.repo, "rev-parse", "main")).toBe(readyCommit);
-    expect(pending.integratedCommit).not.toBe(readyCommit);
+    expect(result.code, result.stderr).toBe(0);
+    const movedCommit = await readFile(moved, "utf8");
+    expect(result.stderr).toContain(
+      `re-integrating onto ${movedCommit} and revalidating (attempt 1 of 3)`,
+    );
+    expect(result.stderr).toContain(
+      `Target re-integrations: 1 (target moved before promotion; re-integrated onto ${movedCommit})`,
+    );
+    const document = JSON.parse(result.stdout);
+    expect(document.session.status).toBe("succeeded");
+    expect(document.session.targetReintegrations).toEqual([
+      expect.objectContaining({ attempt: 1, targetCommit: movedCommit }),
+    ]);
+    expect(await readFile(count, "utf8")).toBe("2");
+    const promoted = git(fixture.repo, "rev-parse", "main");
+    expect(document.session.promotedCommit).toBe(promoted);
+    for (const commit of [readyCommit, movedCommit])
+      git(fixture.repo, "merge-base", "--is-ancestor", commit, promoted);
+    expect(git(fixture.repo, "status", "--porcelain")).toBe("");
   });
 
   it("preserves validated work when the target worktree becomes inaccessible", async () => {

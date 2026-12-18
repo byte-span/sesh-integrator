@@ -603,11 +603,27 @@ combined validation failed. A session left out because its merge conflicts
 keeps waiting and then integrates alone with the normal conflict prompt.
 
 The staging branch starts from, or safely fast-forwards to, the current target.
+`integrate` re-reads the local target once the integration worktree exists, so
+a target synced or committed after the baseline was captured is integrated
+onto, and the output names both commits. A detached session-owned integration
+worktree also starts from the target when staging is behind it, never from the
+stale staging tip.
 After setup, validation, and signing pass, the exact validated staging commit is
 promoted. An unheld target uses atomic `update-ref` with the expected old SHA
 when no post-integration commands are configured. A target checked out in one clean worktree is
 fast-forwarded there and verified so its ref, index, and files remain aligned.
-A dirty, inaccessible, divergent, or unexpectedly moved target is never reset:
+
+If the target moved forward after validation, so the validated commit is no
+longer a fast-forward of it, `integrate` re-integrates automatically: it runs
+the same [local target reconciliation](#resume) as `resume`, merging the new
+target in a session-owned recovery worktree, revalidating fully and promoting.
+Each re-integration prints the target commit it merges and is recorded in
+`session.targetReintegrations` (see [JSON output](#machine-readable-output))
+and the completion summary. One run re-integrates at most 3 times; if the
+target is still moving, the session stops in `promotion_pending` with a
+message that the target kept moving, and `resume` continues once it settles.
+A conflict with the session's changes stops for review as on `resume`.
+A dirty, inaccessible, or rewritten target is never reset or re-integrated:
 the session becomes `promotion_pending` and the validated staging commit is
 preserved for `resume`. Untracked Claude Code desktop worktrees under
 `.claude/worktrees/` do not make the target dirty; tracked changes there and
@@ -700,9 +716,11 @@ runs without source-tier cache reuse, then promotion uses the newly observed
 expected-old SHA and safely synchronizes the checked-out target. The recorded
 ready source and original bundle snapshots remain unchanged.
 
-Local reconciliation performs at most one merge/validation/promotion attempt per
-`resume`. Further target movement leaves `promotion_pending`; rerun resume after
-reviewing evidence. Rewritten target history or staging history that no longer
+If the target moves again before the reconciled result is promoted, `resume`
+re-integrates onto the newer target automatically, like
+[`integrate`](#integrate), at most 3 times per run; after that the session stays
+`promotion_pending` with a message that the target kept moving, and a later
+`resume` continues. Rewritten target history or staging history that no longer
 contains the result requires ancestry review, not an expected-SHA override.
 Conflicts use the saved current-agent prompt: resolve and stage the named worktree,
 do not commit, then resume. Failed validation preserves the exact resolved tree
@@ -924,10 +942,11 @@ evidence recorded when it was abandoned and any earlier restores.
 ### Machine-readable output
 
 `begin --json`, `status --session <id> --json`, `adopt --json`,
-`resume --json` and `policy check` print exactly one JSON document on stdout.
-A failed `resume --session <id> --json` prints the status document with an
-added `error` object (`code`, `message`); without `--session` it prints the
-error document. Human output goes to stderr. This section is the
+`integrate --json`, `resume --json` and `policy check` print exactly one JSON
+document on stdout. A failed `integrate --session <id> --json` or
+`resume --session <id> --json` prints the status document with an added
+`error` object (`code`, `message`); without `--session` it prints the error
+document. Human output goes to stderr. This section is the
 canonical description of these formats. Within a schema version, fields may be
 added but never removed or retyped; consumers should ignore unknown fields.
 
@@ -957,6 +976,7 @@ Status document, `sesh-integrator/session-status@1`:
     "integrationWorktreePath": null,
     "conflictPromptPath": null,
     "localTargetRebuild": null,
+    "targetReintegrations": [],
     "rolloutDisposition": "none",
     "rolloutFollowUps": [],
     "integrationBatch": null,
@@ -1001,6 +1021,7 @@ Status document, `sesh-integrator/session-status@1`:
 | `session.awaitingConflictResolution`                    | `true` while a conflict waits to be resolved and staged in `integrationWorktreePath`.                                                                                                                                                  |
 | `session.integrationWorktreePath`, `conflictPromptPath` | Paths for conflict recovery, or `null`.                                                                                                                                                                                                |
 | `session.localTargetRebuild`                            | When the current local target recovery was [rebuilt](#resume) because the target advanced: `previousTargetCommit`, `targetCommit` and `rebuiltAt`; otherwise `null`.                                                                   |
+| `session.targetReintegrations`                          | Automatic [re-integrations](#integrate) after the target moved before promotion, oldest first: `attempt` (1 to 3 within a run), `previousTargetCommit`, `targetCommit` (the target merged), `validatedCommit` and `reintegratedAt`. |
 | `session.rolloutDisposition`, `rolloutFollowUps`        | `none`, `applied`, `automated`, `manual` or `null`; recorded follow-up actions.                                                                                                                                                        |
 | `session.integrationBatch`                              | [Batch](configuration.md#integration-batching) the session led or joined: `id`, `role`, `leaderSessionId`, `members`, `outcome` (`batched`, `isolated`, `excluded`, `released` or `null`), `stagingCommit`; else `null`.               |
 | `session.delivery`                                      | [Recorded delivery rule](configuration.md#what-a-session-records-and-uses), or `null` without a policy.                                                                                                                                |

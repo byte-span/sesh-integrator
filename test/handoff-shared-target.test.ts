@@ -64,14 +64,10 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(await readFile(validationLog, "utf8")).toBe("validated\n");
   });
 
-  it.each([
-    "clean",
-    "conflict",
-    "validation",
-    "rewritten-target",
-    "rewritten-staging",
-  ])(
-    "recovers isolated staging that omitted the already-recorded shared target (%s)",
+  // BYT-218: an isolated integration once started from the stale staging tip
+  // instead of the freshly fetched target, so promotion refused it.
+  it.each(["clean", "conflict", "validation"])(
+    "builds isolated staging on the freshly fetched shared target (%s)",
     async (mode) => {
       const fixture = await createFixture();
       const remote = await configureSharedTargetPromotion(fixture);
@@ -114,25 +110,7 @@ describe.sequential("sesh-integrator repository workflow", () => {
         "remote\n",
       );
       const target = git(remote, "rev-parse", "dev");
-      const blocked = await runCli(
-        fixture,
-        fixture.repo,
-        ["integrate", "--summary", "isolated staging recovery"],
-        fake.env,
-      );
-      expect(blocked.code, blocked.stderr).toBe(1);
-      const pending = (await sessions(fixture))[0]!;
-      expect(pending.status).toBe("promotion_pending");
-      expect(pending.targetCommitBeforeIntegration).toBe(target);
-      expect(pending.recoveryPhase).toBe("promotion");
-      const originalResult = pending.integratedCommit;
-      const manifestBefore = JSON.parse(
-        await readFile(
-          join(pending.recoveryBundle.path, "manifest.json"),
-          "utf8",
-        ),
-      );
-      const validationLog = join(fixture.root, "recovery-validation");
+      const validationLog = join(fixture.root, "integration-validation");
       const gate = join(fixture.root, "validation-gate");
       await updateConfig(fixture, (config) => {
         config.repositories[0].integrationValidationCommands = [
@@ -143,44 +121,20 @@ describe.sequential("sesh-integrator repository workflow", () => {
           ],
         ];
       });
-      if (mode.startsWith("rewritten-")) {
-        const branch =
-          mode === "rewritten-target" ? "dev" : "sesh-integrator/integration";
-        const replacement = git(
-          fixture.repo,
-          "commit-tree",
-          `${target}^{tree}`,
-          "-m",
-          "replacement history",
-        );
-        git(fixture.repo, "update-ref", `refs/heads/${branch}`, replacement);
-        const refused = await runCli(
-          fixture,
-          fixture.repo,
-          ["resume"],
-          fake.env,
-        );
-        expect(refused.code).toBe(1);
-        expect(refused.stderr).toContain(
-          mode === "rewritten-target"
-            ? "history was rewritten"
-            : "staging diverged",
-        );
-        expect(git(fixture.repo, "rev-parse", branch)).toBe(replacement);
-        expect(git(remote, "rev-parse", "dev")).toBe(target);
-        expect(await exists(validationLog)).toBe(false);
-        expect(await readFile(join(canonical, "shared.txt"), "utf8")).toBe(
-          "other session work\n",
-        );
-        return;
-      }
-      const resumed = await runCli(fixture, fixture.repo, ["resume"], fake.env);
+      const integrated = await runCli(
+        fixture,
+        fixture.repo,
+        ["integrate", "--summary", "isolated staging recovery"],
+        fake.env,
+      );
       if (mode !== "clean") {
-        expect(resumed.code, resumed.stderr).toBe(1);
+        expect(integrated.code, integrated.stderr).toBe(1);
         const recovering = (await sessions(fixture))[0]!;
         expect(recovering.status).toBe(
           mode === "conflict" ? "needs_review" : "validation_pending",
         );
+        expect(recovering.integrationWorktreeDetached).toBe(true);
+        expect(recovering.conflictIntegrationHead).toBe(target);
         expect(git(fixture.repo, "rev-parse", "dev")).toBe(target);
         expect(git(remote, "rev-parse", "dev")).toBe(target);
         if (mode === "conflict") {
@@ -190,13 +144,18 @@ describe.sequential("sesh-integrator repository workflow", () => {
           );
           git(recovering.integrationWorktreePath, "add", "shared.txt");
         } else await writeFile(gate, "pass");
+        // Resume rebuilds the recovery worktree on the same fetched target.
         await runCliOkWithEnv(fixture, fixture.repo, ["resume"], fake.env);
-      } else expect(resumed.code, resumed.stderr).toBe(0);
+      } else expect(integrated.code, integrated.stderr).toBe(0);
       const completed = (await sessions(fixture))[0]!;
       expect(completed.status).toBe("succeeded");
       expect(completed.readyCommit).toBe(ready);
-      expect(completed.localTargetRecovery.baseCommit).toBe(originalResult);
-      for (const commit of [ready, originalResult, target])
+      expect(completed.targetReintegrations).toBeUndefined();
+      expect(completed.localTargetRecovery).toBeUndefined();
+      expect(
+        git(fixture.repo, "rev-parse", `${completed.integratedCommit}^1`),
+      ).toBe(target);
+      for (const commit of [ready, target])
         git(
           fixture.repo,
           "merge-base",
@@ -210,16 +169,6 @@ describe.sequential("sesh-integrator repository workflow", () => {
       expect(await readFile(join(canonical, "shared.txt"), "utf8")).toBe(
         "other session work\n",
       );
-      const manifestAfter = JSON.parse(
-        await readFile(
-          join(completed.recoveryBundle.path, "manifest.json"),
-          "utf8",
-        ),
-      );
-      expect(manifestAfter.targetCommit).toBe(manifestBefore.targetCommit);
-      expect(
-        manifestAfter.snapshots.slice(0, manifestBefore.snapshots.length),
-      ).toEqual(manifestBefore.snapshots);
     },
   );
 
@@ -254,16 +203,8 @@ describe.sequential("sesh-integrator repository workflow", () => {
     const otherMergeHead = git(canonical, "rev-parse", "MERGE_HEAD");
     const otherIndex = git(canonical, "ls-files", "-s");
     advanceRemote(fixture, remote, "remote.txt", "remote\n");
-    const blocked = await runCli(
-      fixture,
-      fixture.repo,
-      ["integrate", "--summary", "remote replay"],
-      fake.env,
-    );
-    expect(blocked.code, blocked.stderr).toBe(1);
-    expect((await sessions(fixture))[0]!.status).toBe("promotion_pending");
-    // The remote moves again while local recovery validates, so the push is
-    // rejected and remote recovery must replay on the newer remote target.
+    // The remote moves again while the isolated integration validates, so the
+    // push is rejected and remote recovery must replay on the newer target.
     const writer = join(fixture.root, "remote-mover");
     git(fixture.root, "clone", "--branch", "dev", remote, writer);
     git(writer, "config", "user.name", "Remote User");
@@ -290,14 +231,18 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
       ];
     });
 
-    await runCliOkWithEnv(fixture, fixture.repo, ["resume"], fake.env);
+    await runCliOkWithEnv(
+      fixture,
+      fixture.repo,
+      ["integrate", "--summary", "remote replay"],
+      fake.env,
+    );
 
     const completed = (await sessions(fixture))[0]!;
     expect(completed.status, completed.latestError).toBe("succeeded");
     expect(completed.remoteRecoveryAttempts).toBe(1);
-    expect(completed.remoteRecoveryWorktree).toBe(
-      completed.localTargetRecovery.worktree,
-    );
+    expect(completed.remoteRecoveryWorktree).toBeTruthy();
+    expect(completed.remoteRecoveryWorktree).not.toBe(canonical);
     const later = git(writer, "rev-parse", "HEAD");
     for (const commit of [ready, later])
       git(
@@ -346,15 +291,8 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     const otherMergeHead = git(canonical, "rev-parse", "MERGE_HEAD");
     const otherIndex = git(canonical, "ls-files", "-s");
     advanceRemote(fixture, remote, "remote.txt", "remote\n");
-    const blocked = await runCli(
-      fixture,
-      fixture.repo,
-      ["integrate", "--summary", "remote replay"],
-      fake.env,
-    );
-    expect(blocked.code, blocked.stderr).toBe(1);
-    // The remote moves during local recovery with a conflicting file, so the
-    // remote replay stops for a staged resolution.
+    // The remote moves during integration validation with a conflicting file,
+    // so the remote replay stops for a staged resolution.
     const writer = join(fixture.root, "remote-mover");
     git(fixture.root, "clone", "--branch", "dev", remote, writer);
     git(writer, "config", "user.name", "Remote User");
@@ -383,13 +321,13 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     const conflicted = await runCli(
       fixture,
       fixture.repo,
-      ["resume"],
+      ["integrate", "--summary", "remote replay"],
       fake.env,
     );
     expect(conflicted.code).toBe(1);
     const recovering = (await sessions(fixture))[0]!;
     expect(recovering.recoveryPhase).toBe("remote_promotion");
-    expect(recovering.localTargetRecovery.resultCommit).toBeTruthy();
+    expect(recovering.promotedCommit).toBeTruthy();
     const recovery = recovering.remoteRecoveryWorktree;
     expect(recovery).toBeTruthy();
     await writeFile(join(recovery, "local.txt"), "local\nlater\n");
