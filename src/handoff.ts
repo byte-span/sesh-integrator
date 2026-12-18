@@ -142,6 +142,7 @@ import {
   ensureGlobalTargetBranch,
   promoteValidatedCommit,
   PromotionBlockedError,
+  TargetMovedError,
   targetBranch,
 } from "./promotion.js";
 import { promoteByPullRequest, pullRequestPromotion } from "./pull-request.js";
@@ -910,6 +911,7 @@ export async function integrateCommand(
   let session = resolved.session;
   await requireCapabilities(source.worktreePath);
   bindPerformanceSession(session.id);
+  targetReintegrationsThisRun.delete(session.id);
   if (!source.branch || source.branch !== session.branch) {
     throw new Error(
       `Source branch changed since begin (expected ${session.branch}, found ${
@@ -1111,6 +1113,7 @@ export async function integrateCommand(
         await captureTargetExpectation(repository, session, false);
         delete session.integrationWorktreePath;
         delete session.integrationWorktreeDetached;
+        delete session.integrationStagingBefore;
         integrationWorktree = await selectIntegrationWorktree(
           repository,
           session,
@@ -1196,6 +1199,7 @@ function batchOperations(
       await ensureRecoveryBundle(repository, session);
       delete session.integrationWorktreePath;
       delete session.integrationWorktreeDetached;
+      delete session.integrationStagingBefore;
       await writeSession(session);
       const worktree = await selectIntegrationWorktree(
         repository,
@@ -1558,6 +1562,7 @@ export async function resumeCommand(
     throw new Error(`Session ${session.id} has no resumable integration state`);
   }
   bindPerformanceSession(session.id);
+  targetReintegrationsThisRun.delete(session.id);
   if (!session.readyCommit) {
     throw new Error("Resumable session is missing its ready commit");
   }
@@ -1811,6 +1816,7 @@ async function selectIntegrationWorktree(
   }
   session.integrationWorktreePath = canonicalPath;
   session.integrationWorktreeDetached = false;
+  delete session.integrationStagingBefore;
   await writeSession(session);
   return canonicalPath;
 }
@@ -1851,10 +1857,18 @@ async function prepareIntegrationWorktree(
   const branchRef = `refs/heads/${repository.integrationBranch}`;
   const existing = await refCommit(repository.path, branchRef);
   if (session.integrationWorktreeDetached) {
-    const base = existing ?? session.targetCommitBeforeIntegration;
-    if (!base) throw new Error("Session is missing an integration baseline");
-    await git(["worktree", "add", "--detach", path, base], repository.path);
-    session.conflictIntegrationHead = base;
+    const staging = existing ?? session.targetCommitBeforeIntegration;
+    if (!staging) throw new Error("Session is missing an integration baseline");
+    await git(["worktree", "add", "--detach", path, staging], repository.path);
+    session.integrationStagingBefore = existing ?? ZERO_OID;
+    // Like the shared worktree's alignment, start from the synced target when
+    // staging is behind it, never from the stale staging tip (BYT-218).
+    session.conflictIntegrationHead = await fastForwardDetachedToTarget(
+      repository,
+      session,
+      path,
+      staging,
+    );
     await writeSession(session);
     await assertIntegrationWorktreeReady(session, path);
     return;
@@ -2224,7 +2238,7 @@ async function validateCommitAndFinish(
     const expected =
       session.localTargetRecovery && session.recoveryPhase === "local_target"
         ? session.localTargetRecovery.stagingBefore
-        : session.conflictIntegrationHead;
+        : (session.integrationStagingBefore ?? session.conflictIntegrationHead);
     if (!expected)
       throw new Error("Detached integration is missing its staging baseline");
     const update = await run(
@@ -2283,6 +2297,7 @@ async function tryDirectIntegration(
     return false;
   }
   if (!session.readyCommit) return false;
+  await refreshTargetBaseline(repository, session);
   const branchRef = `refs/heads/${repository.integrationBranch}`;
   const existingIntegrationHead = await refCommit(repository.path, branchRef);
   const targetCommit = session.targetCommitBeforeIntegration;
@@ -2459,11 +2474,87 @@ async function fetchSharedTarget(
   return commit;
 }
 
+const ZERO_OID = "0000000000000000000000000000000000000000";
+
+/** Automatic re-integrations one `integrate` or `resume` run may make. */
+const MAX_TARGET_REINTEGRATIONS = 3;
+/** Re-integrations made so far in this process, by session. */
+const targetReintegrationsThisRun = new Map<string, number>();
+
+async function commitContains(
+  cwd: string,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  return (
+    (
+      await run("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
+        cwd,
+      })
+    ).code === 0
+  );
+}
+
+/**
+ * Re-reads the local target once the integration worktree exists, right
+ * before the session is merged into it. Anything that advanced it after the
+ * baseline was captured (a sync from the remote, a commit in the target
+ * checkout) becomes the new baseline, so the integration is built on the
+ * newest tip. Rewritten history is left for promotion to refuse.
+ */
+async function refreshTargetBaseline(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<void> {
+  const branch = session.targetBranch;
+  const recorded = session.targetCommitBeforeIntegration;
+  if (!branch || !recorded || branch === repository.integrationBranch) return;
+  const current = await refCommit(repository.path, `refs/heads/${branch}`);
+  if (
+    !current ||
+    current === recorded ||
+    !(await commitContains(repository.path, recorded, current))
+  )
+    return;
+  process.stdout.write(
+    `Target ${branch} advanced from ${recorded} to ${current} before integration started; integrating onto ${current}.\n`,
+  );
+  session.targetCommitBeforeIntegration = current;
+  await writeSession(session);
+}
+
+/**
+ * Moves a new detached integration worktree from the staging tip `head` to
+ * the freshly re-read target when staging is strictly behind it, and returns
+ * the resulting HEAD. Staging ahead of or diverged from the target (such as
+ * an unpromoted recovery result) is kept; promotion re-integrates it.
+ */
+async function fastForwardDetachedToTarget(
+  repository: RepositoryConfig,
+  session: Session,
+  worktree: string,
+  head: string,
+): Promise<string> {
+  await refreshTargetBaseline(repository, session);
+  const target = session.targetCommitBeforeIntegration;
+  if (
+    !target ||
+    head === target ||
+    !(await commitContains(worktree, head, target))
+  )
+    return head;
+  await git(["merge", "--ff-only", "--no-edit", target], worktree);
+  return target;
+}
+
 async function alignIntegrationBranchWithTarget(
   repository: RepositoryConfig,
   session: Session,
   worktree: string,
 ): Promise<void> {
+  // Re-read the target now that the worktree exists, so a sync that landed
+  // while it was being prepared is integrated onto rather than missed.
+  await refreshTargetBaseline(repository, session);
   const target = session.targetCommitBeforeIntegration;
   if (!target) throw new Error("Session is missing target baseline metadata");
   const staging = await git(["rev-parse", "HEAD"], worktree);
@@ -2497,14 +2588,25 @@ async function runPostIntegrationAndPromote(
 ): Promise<void> {
   session.recoveryPhase = "promotion";
   await writeSession(session);
-  const targetWorktree = await measurePhase("promotion", async () =>
-    completePromotion(
-      repository,
-      session,
-      integrationBranchAdvanced &&
-        repository.postIntegrationCommands.length > 0,
-    ),
-  );
+  let targetWorktree: string | undefined;
+  try {
+    targetWorktree = await measurePhase("promotion", async () =>
+      completePromotion(
+        repository,
+        session,
+        integrationBranchAdvanced &&
+          repository.postIntegrationCommands.length > 0,
+      ),
+    );
+  } catch (error) {
+    // A remote replay (no pull request step here) keeps its own recovery.
+    if (!(error instanceof TargetMovedError) || !includePullRequest)
+      throw error;
+    // The re-integration promotes, runs post-integration checks and
+    // completes the pull request itself; nothing is left to do here.
+    await reintegrateOntoMovedTarget(repository, session, error);
+    return;
+  }
   if (integrationBranchAdvanced) {
     session.recoveryPhase = "post_integration";
     await writeSession(session);
@@ -2540,6 +2642,33 @@ async function runPostIntegrationAndPromote(
   }
   if (includePullRequest)
     await completePullRequestPromotion(repository, session);
+}
+
+/**
+ * The target moved past a validated integration before it was promoted.
+ * Instead of stopping for `seshx resume`, run the same local target
+ * reconciliation resume uses: merge the newer target in an isolated worktree,
+ * revalidate fully and promote. Bounded per run; a conflict still stops for
+ * review exactly as on resume.
+ */
+async function reintegrateOntoMovedTarget(
+  repository: RepositoryConfig,
+  session: Session,
+  moved: TargetMovedError,
+): Promise<void> {
+  const attempt = (targetReintegrationsThisRun.get(session.id) ?? 0) + 1;
+  const branch = session.targetBranch ?? targetBranch(repository);
+  if (attempt > MAX_TARGET_REINTEGRATIONS) {
+    const reintegrated = (session.targetReintegrations ?? [])
+      .slice(-MAX_TARGET_REINTEGRATIONS)
+      .map((item) => item.targetCommit);
+    const message = `Target ${branch} kept moving: ${session.id} was re-integrated and revalidated ${MAX_TARGET_REINTEGRATIONS} times (onto ${reintegrated.join(", ")}), and ${branch} moved again to ${moved.targetCommit} before promotion. The validated integration ${session.integratedCommit} is preserved on ${repository.integrationBranch}. Once ${branch} settles, run seshx resume to re-integrate onto its newest tip and revalidate.`;
+    session.latestError = message;
+    await writeSession(session);
+    throw new PromotionBlockedError(message);
+  }
+  targetReintegrationsThisRun.set(session.id, attempt);
+  await reconcileLocalTarget(repository, session, false, attempt);
 }
 
 async function completePullRequestPromotion(
@@ -3326,10 +3455,17 @@ async function reportAdoption(
   );
 }
 
+/**
+ * Merges the committed local target into a validated integration in an
+ * isolated worktree, revalidates fully and promotes. `resume` runs it for a
+ * moved target; `integrate` and `resume` also run it automatically, as
+ * `reintegrationAttempt`, when the target moves again before promotion.
+ */
 async function reconcileLocalTarget(
   repository: RepositoryConfig,
   session: Session,
   acceptStagedResolution = false,
+  reintegrationAttempt?: number,
 ): Promise<void> {
   await verifyRecoveryBundle(session);
   let state =
@@ -3415,6 +3551,22 @@ async function reconcileLocalTarget(
       throw new Error(
         "Local target history was rewritten; preserve state and inspect ancestry before recovery",
       );
+    if (reintegrationAttempt) {
+      const why =
+        expected === target
+          ? `${session.id}'s validated integration ${base} is not a fast-forward of ${session.targetBranch} at ${target}`
+          : `Target ${session.targetBranch} moved from ${expected} to ${target} before ${session.id} was promoted`;
+      process.stdout.write(
+        `${why}; re-integrating onto ${target} and revalidating (attempt ${reintegrationAttempt} of ${MAX_TARGET_REINTEGRATIONS}).\n`,
+      );
+      (session.targetReintegrations ??= []).push({
+        attempt: reintegrationAttempt,
+        previousTargetCommit: expected,
+        targetCommit: target,
+        validatedCommit: base,
+        reintegratedAt: new Date().toISOString(),
+      });
+    }
     // Include later staging results too, preserving the exact earlier result as a parent.
     const worktree = join(
       (await worktreePaths(repository.path)).recoveryWorktrees,
@@ -3449,6 +3601,7 @@ async function reconcileLocalTarget(
   const worktree = state.worktree;
   session.integrationWorktreePath = worktree;
   session.integrationWorktreeDetached = true;
+  delete session.integrationStagingBefore;
   session.conflictIntegrationHead = state.baseCommit;
   await writeSession(session);
   if (state.resultCommit) {

@@ -284,6 +284,7 @@ export async function reconstructRecoveryWorktree(
       throw new Error(`Recovery worktree identity mismatch; preserved ${path}`);
     session.integrationWorktreePath = path;
     session.integrationWorktreeDetached = true;
+    delete session.integrationStagingBefore;
     session.conflictIntegrationHead = context.head;
     session.awaitingConflictResolution = true;
     const unresolved = await git(
@@ -361,16 +362,35 @@ export async function reconstructRecoveryWorktree(
     }
     session.targetCommitBeforeIntegration = currentTarget;
   }
+  // A detached integration starts from the synced target when staging is
+  // behind it, so its snapshot may sit on a base ahead of staging. Restore it
+  // on that same base; staging still advances from its own tip.
+  const base =
+    snapshot?.object &&
+    currentStaging !== snapshotBase &&
+    (
+      await run(
+        "git",
+        ["merge-base", "--is-ancestor", currentStaging, snapshotBase],
+        { cwd: repository.path },
+      )
+    ).code === 0
+      ? snapshotBase
+      : currentStaging;
   await removeOwnedWorktree(repository.path, path);
   await mkdir(dirname(path), { recursive: true });
-  await git(
-    ["worktree", "add", "--detach", path, currentStaging],
-    repository.path,
-  );
+  await git(["worktree", "add", "--detach", path, base], repository.path);
   session.integrationWorktreePath = path;
   session.integrationWorktreeDetached = true;
-  session.conflictIntegrationHead = currentStaging;
-  if (snapshot?.object && currentStaging !== snapshotBase) {
+  if (base === currentStaging) delete session.integrationStagingBefore;
+  else
+    session.integrationStagingBefore =
+      (await refCommit(
+        repository.path,
+        `refs/heads/${repository.integrationBranch}`,
+      )) ?? ZERO;
+  session.conflictIntegrationHead = base;
+  if (snapshot?.object && base !== snapshotBase) {
     const currentTarget = session.targetBranch
       ? await refCommit(repository.path, `refs/heads/${session.targetBranch}`)
       : null;

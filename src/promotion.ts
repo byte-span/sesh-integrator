@@ -10,6 +10,21 @@ import type { RepositoryConfig } from "./types.js";
 
 export class PromotionBlockedError extends Error {}
 
+/**
+ * Promotion refused only because the target moved on: it now holds
+ * `targetCommit`, a descendant of the commit the integration was validated
+ * against, or the validated commit was built on an older base. Re-integrating
+ * onto `targetCommit` and revalidating can complete the promotion.
+ */
+export class TargetMovedError extends PromotionBlockedError {
+  constructor(
+    message: string,
+    readonly targetCommit: string,
+  ) {
+    super(message);
+  }
+}
+
 export function targetBranch(repository: RepositoryConfig): string {
   return (
     repository.targetBranch ??
@@ -133,18 +148,18 @@ export async function promoteValidatedCommit(
     );
   }
   if (current !== expectedTargetCommit) {
-    throw new PromotionBlockedError(
-      `Target branch ${branch} moved unexpectedly; expected ${expectedTargetCommit}, found ${current}. The validated commit ${validatedCommit} remains on ${repository.integrationBranch}. Run seshx resume to reconcile the committed local target in an isolated worktree and revalidate.`,
-    );
+    const message = `Target branch ${branch} moved unexpectedly; expected ${expectedTargetCommit}, found ${current}. The validated commit ${validatedCommit} remains on ${repository.integrationBranch}. Run seshx resume to reconcile the committed local target in an isolated worktree and revalidate.`;
+    // Only forward movement can be re-integrated; rewritten history stops.
+    if (await isAncestor(repository.path, expectedTargetCommit, current))
+      throw new TargetMovedError(message, current);
+    throw new PromotionBlockedError(message);
   }
-  const fastForward = await run(
-    "git",
-    ["merge-base", "--is-ancestor", expectedTargetCommit, validatedCommit],
-    { cwd: repository.path },
-  );
-  if (fastForward.code !== 0) {
-    throw new PromotionBlockedError(
+  if (
+    !(await isAncestor(repository.path, expectedTargetCommit, validatedCommit))
+  ) {
+    throw new TargetMovedError(
       `Validated integration ${validatedCommit} is not a fast-forward of target ${branch} at ${expectedTargetCommit}; refusing promotion.`,
+      current,
     );
   }
   const holders = (await listWorktrees(repository.path)).filter(
@@ -227,6 +242,19 @@ export async function promoteValidatedCommit(
     );
   }
   return holder.path;
+}
+
+async function isAncestor(
+  cwd: string,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  const result = await run(
+    "git",
+    ["merge-base", "--is-ancestor", ancestor, descendant],
+    { cwd },
+  );
+  return result.code === 0;
 }
 
 function errorMessage(error: unknown): string {
