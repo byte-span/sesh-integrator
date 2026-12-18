@@ -280,6 +280,24 @@ export interface LocalTargetRebuild {
 }
 
 /**
+ * One automatic re-integration by `integrate` or `resume`: the target moved
+ * past the commit a validated integration was built on before it could be
+ * promoted, so the integration was merged onto the newer target and fully
+ * revalidated in a local target recovery.
+ */
+export interface TargetReintegration {
+  /** 1-based attempt within the command run that made it. */
+  attempt: number;
+  /** Target commit the earlier integration was validated against. */
+  previousTargetCommit: string;
+  /** Target commit the re-integration merges. */
+  targetCommit: string;
+  /** The validated integration that could not be promoted. */
+  validatedCommit: string;
+  reintegratedAt: string;
+}
+
+/**
  * Where an adopted session's work came from: a remote branch written
  * elsewhere, such as in a cloud sandbox, and brought in by `seshx adopt`.
  * Validation that ran there is never trusted; the session's own local
@@ -360,6 +378,13 @@ export interface Session {
   recoveryCoordinator?: CoordinatorIdentity;
   localTargetRecovery?: LocalTargetRecovery;
   localTargetRecoveryHistory?: LocalTargetRecovery[];
+  /** Automatic re-integrations onto a target that moved before promotion. */
+  targetReintegrations?: TargetReintegration[];
+  /**
+   * Staging commit when a detached integration worktree was created (all
+   * zeros when staging did not exist); the staging ref advances from it.
+   */
+  integrationStagingBefore?: string;
   /** Missing in legacy sessions means Codex. */
   harness?: import("./harness.js").Harness;
   id: string;

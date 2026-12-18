@@ -736,8 +736,19 @@ an expected-old value. If the target is not checked out and no post-integration
 commands are configured, use atomic `update-ref`. If it is checked out in one accessible, clean worktree at the
 expected commit, use a verified fast-forward in that worktree so its ref,
 index, and files remain synchronized. Dirty, inaccessible, multiply checked
-out, or unexpectedly moved targets produce `promotion_pending`; they never
+out, or rewritten targets produce `promotion_pending`; they never
 discard user changes. `resume` retries only the preserved validated commit.
+
+Integration worktrees are built on the newest target: the target ref is re-read
+once the worktree exists, and a detached session-owned worktree starts from the
+target when staging is strictly behind it. When the target still moves forward
+before promotion (or the validated commit is otherwise not a fast-forward of
+it), `integrate` and `resume` re-integrate automatically through the local
+target reconciliation `resume` uses, with full revalidation, at most 3 times per
+run. Each attempt is recorded in `session.targetReintegrations`, printed, and
+summarized. Exhausting the bound leaves `promotion_pending` with a "kept
+moving" message; conflicts stop for review as on `resume`. Remote replays and
+multi-session batch promotions keep their own recovery.
 An explicit configuration where target and staging names are equal is supported
 as a legacy-style opt-in; the validated staging ref is already the target and
 must not be checked out by another worktree.
@@ -971,8 +982,9 @@ The MVP is ready when disposable repo tests prove:
 22. Without a global target policy, the effective target defaults to
     `defaultBranch` and supports a per-repo override.
 23. Success is recorded only after exact validated-commit promotion.
-24. Clean checked-out targets synchronize; dirty, inaccessible, or concurrently
-    moved targets preserve `promotion_pending` state.
+24. Clean checked-out targets synchronize; dirty, inaccessible, or rewritten
+    targets preserve `promotion_pending` state, and a target that moved forward
+    is re-integrated with bounded retries.
 25. Historical missing promotions are audited and only explicit safe
     fast-forwards are applied.
 26. A configured global target applies automatically to existing and new

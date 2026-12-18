@@ -41,6 +41,9 @@ export function writeCompletionSummary(session: Session): void {
       (noChanges
         ? "  Target promotion: Not performed; no new changes.\n"
         : `  Target promotion: ${session.targetBranch ?? "Not recorded"} at ${session.promotedCommit ?? "Not promoted"}\n`) +
+      (session.targetReintegrations?.length
+        ? `  Target re-integrations: ${session.targetReintegrations.length} (target moved before promotion; re-integrated onto ${session.targetReintegrations.map((item) => item.targetCommit).join(", ")})\n`
+        : "") +
       (noChanges
         ? `  Outcome: Finished - no changes needed.\n  Summary: ${session.completionSummary ?? ""}\n`
         : "") +

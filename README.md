@@ -199,7 +199,10 @@ when the target moved only by that tier's paths.
 
 The internal staging branch is separate from your target. Promotion verifies the
 expected target commit and preserves dirty checkout state. A blocked promotion
-stays recoverable instead of discarding edits.
+stays recoverable instead of discarding edits. If the target moves on while a
+session validates, `integrate` merges the newer target, revalidates and promotes
+by itself, up to 3 times
+([details](docs/commands.md#integrate)).
 
 Local integration is the default. Optional
 [pull-request promotion](docs/configuration.md#optional-pull-request-promotion)
