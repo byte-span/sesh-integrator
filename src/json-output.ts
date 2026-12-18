@@ -2,6 +2,7 @@ import { CodedError } from "./delivery-policy.js";
 import { readSession } from "./runtime.js";
 import type { TargetSync } from "./sync-target.js";
 import type { Session } from "./types.js";
+import { sessionBase } from "./session-base.js";
 
 /**
  * Machine-readable documents printed by `begin --json`, `status --json`,
@@ -50,6 +51,13 @@ export function sessionStatusDocument(
       targetReintegrations: (session.targetReintegrations ?? []).map(
         (item) => ({ ...item }),
       ),
+      baseCommit: sessionBase(session),
+      targetCatchUps: (session.targetCatchUps ?? []).map((item) => ({
+        ...item,
+      })),
+      pendingTargetCatchUp: session.pendingTargetCatchUp
+        ? { ...session.pendingTargetCatchUp }
+        : null,
       rolloutDisposition: session.rolloutDisposition ?? null,
       rolloutFollowUps: [...(session.rolloutFollowUps ?? [])],
       integrationBatch: session.integrationBatch

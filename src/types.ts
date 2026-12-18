@@ -285,6 +285,28 @@ export interface LocalTargetRebuild {
  * promoted, so the integration was merged onto the newer target and fully
  * revalidated in a local target recovery.
  */
+/**
+ * BYT-277: a merge of the moved target branch into the session's source
+ * branch while the task was still running (`seshx catch-up`).
+ */
+export interface TargetCatchUp {
+  targetBranch: string;
+  /** Target commit merged into the source branch. */
+  targetCommit: string;
+  /** Session base before this merge: its start commit or the previous catch-up's target commit. */
+  previousBase: string;
+  /** New target commits the merge brought in. */
+  commitCount: number;
+  /** Files the session changed that those commits also changed. */
+  overlap: string[];
+  /** Files that conflicted; resolved before `catch-up --continue` committed the merge. */
+  conflictedFiles: string[];
+  startedAt: string;
+  /** Set once the merge commit exists. */
+  mergeCommit?: string;
+  mergedAt?: string;
+}
+
 export interface TargetReintegration {
   /** 1-based attempt within the command run that made it. */
   attempt: number;
@@ -380,6 +402,10 @@ export interface Session {
   localTargetRecoveryHistory?: LocalTargetRecovery[];
   /** Automatic re-integrations onto a target that moved before promotion. */
   targetReintegrations?: TargetReintegration[];
+  /** BYT-277: merges of the moved target into the source branch, oldest first. */
+  targetCatchUps?: TargetCatchUp[];
+  /** BYT-277: a catch-up merge stopped on conflicts, waiting for `catch-up --continue`. */
+  pendingTargetCatchUp?: TargetCatchUp;
   /**
    * Staging commit when a detached integration worktree was created (all
    * zeros when staging did not exist); the staging ref advances from it.

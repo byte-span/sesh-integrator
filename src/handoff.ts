@@ -164,6 +164,7 @@ import {
   withDelivery,
 } from "./delivery-policy.js";
 import { syncTargetBranch, type TargetSync } from "./sync-target.js";
+import { assertNoPendingCatchUp, sessionBase } from "./session-base.js";
 
 export async function initCommand(): Promise<void> {
   await requireCapabilities();
@@ -808,6 +809,7 @@ export async function commitCommand(
   );
   await requireCapabilities(source.worktreePath);
   bindPerformanceSession(session.id);
+  assertNoPendingCatchUp(session, "commit");
   if (source.branch !== session.branch) {
     throw new Error(
       `Source branch changed since begin (expected ${session.branch}, found ${source.branch ?? "detached"})`,
@@ -912,6 +914,7 @@ export async function integrateCommand(
   await requireCapabilities(source.worktreePath);
   bindPerformanceSession(session.id);
   targetReintegrationsThisRun.delete(session.id);
+  assertNoPendingCatchUp(session, "integration");
   if (!source.branch || source.branch !== session.branch) {
     throw new Error(
       `Source branch changed since begin (expected ${session.branch}, found ${
@@ -921,7 +924,7 @@ export async function integrateCommand(
   }
 
   const committedPaths = await measurePhase("source_state", async () =>
-    changedPaths(source.worktreePath, session.startCommit, source.head),
+    changedPaths(source.worktreePath, sessionBase(session), source.head),
   );
   await assertSourceHandoffState(
     session,
@@ -1326,9 +1329,10 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
       `Source branch changed since begin (expected ${session.branch}, found ${source.branch ?? "detached"})`,
     );
   }
+  assertNoPendingCatchUp(session, "validation");
   const paths = await changedPaths(
     source.worktreePath,
-    session.startCommit,
+    sessionBase(session),
     source.head,
   );
   await assertSourceHandoffState(
@@ -1596,7 +1600,7 @@ export async function resumeCommand(
     session.changedPaths ??
       (await changedPaths(
         source.worktreePath,
-        session.startCommit,
+        sessionBase(session),
         source.head,
       )),
     "resume",
@@ -2104,7 +2108,7 @@ async function validateCommitAndFinish(
           session.changedPaths ??
             (await changedPaths(
               worktree,
-              session.startCommit,
+              sessionBase(session),
               session.readyCommit,
             )),
           session.validationTier !== "full" && sourceValidatedLocally(session),
@@ -3173,7 +3177,7 @@ async function sessionChangedPaths(
   try {
     return await changedPaths(
       worktree,
-      session.startCommit,
+      sessionBase(session),
       session.readyCommit,
     );
   } catch {

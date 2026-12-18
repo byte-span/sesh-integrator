@@ -25,6 +25,7 @@ import {
   validateCommand,
 } from "./handoff.js";
 import { queueCommand } from "./build-queue.js";
+import { catchUpCommand, parseCatchUpOptions } from "./catch-up.js";
 import { adoptCommand, parseAdoptOptions } from "./adopt.js";
 import { readFile } from "node:fs/promises";
 import { statusCommand } from "./status.js";
@@ -65,7 +66,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       command === "status" ||
       command === "adopt" ||
       command === "integrate" ||
-      command === "resume") &&
+      command === "resume" ||
+      command === "catch-up") &&
       rawArgs.includes("--json"));
   // `--progress-json` streams progress events as JSON lines on stdout while
   // validate, integrate or resume runs; human output goes to stderr.
@@ -149,6 +151,7 @@ async function dispatch(
         "finish",
         "abandon",
         "restore",
+        "catch-up",
       ].includes(command ?? "") ||
       (command === "tasks" && args[0] !== "list") ||
       (command === "reconcile" && args.includes("--apply"))
@@ -164,6 +167,7 @@ async function dispatch(
         "resume",
         "finish",
         "tasks",
+        "catch-up",
       ].includes(command ?? "");
       // Abandon and restore change only the named session's record and may
       // run outside its repository, so they never scope by the cwd.
@@ -349,6 +353,11 @@ async function dispatch(
       }
       case "validate": {
         await validateCommand(parseSessionOption(args));
+        break;
+      }
+      case "catch-up": {
+        const caught = await catchUpCommand(parseCatchUpOptions(args));
+        if (json) document = caught;
         break;
       }
       case "resume": {
@@ -717,6 +726,7 @@ Usage:
   seshx begin --summary "..." [--harness codex|claude|antigravity|grok] [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
   seshx commit --message "..." [--session <session-id>]
   seshx validate [--session <session-id>] [--progress-json]
+  seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
   seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--json] [--progress-json]
   seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]

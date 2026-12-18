@@ -4,6 +4,7 @@ import { git, hasMergeInProgress, isClean, refCommit } from "./git.js";
 import { run } from "./process.js";
 import { targetBranch } from "./promotion.js";
 import { repoId } from "./runtime.js";
+import { sessionBase } from "./session-base.js";
 import type { Config, RepositoryConfig, Session } from "./types.js";
 import { worktreePaths } from "./worktree-location.js";
 
@@ -125,7 +126,7 @@ async function earlierWorkIsOwn(
   if (session.readyCommit) {
     const own = await run(
       "git",
-      ["rev-list", session.readyCommit, `^${session.startCommit}`, "--"],
+      ["rev-list", session.readyCommit, `^${sessionBase(session)}`, "--"],
       { cwd: repo },
     );
     if (own.code !== 0) return "error";

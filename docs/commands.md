@@ -42,6 +42,7 @@ seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [
 seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
 seshx commit --message "Implement feature" [--session <session-id>]
 seshx validate [--session <session-id>] [--progress-json]
+seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
 seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--progress-json]
 seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
 seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
@@ -623,6 +624,7 @@ and the completion summary. One run re-integrates at most 3 times; if the
 target is still moving, the session stops in `promotion_pending` with a
 message that the target kept moving, and `resume` continues once it settles.
 A conflict with the session's changes stops for review as on `resume`.
+To meet such moves earlier, while the task still runs, use [`catch-up`](#catch-up).
 A dirty, inaccessible, or rewritten target is never reset or re-integrated:
 the session becomes `promotion_pending` and the validated staging commit is
 preserved for `resume`. Untracked Claude Code desktop worktrees under
@@ -679,6 +681,45 @@ Set `conflictResolutionMode` to `nested-agent` to invoke the session's recorded
 harness for conflict resolution. `nested-codex` remains a compatibility alias
 for the same mode. Nested calls require the selected CLI's local authentication
 and network access; failure preserves the merge for current-session recovery.
+
+### `catch-up`
+
+Keeps a running session close to a target that moved while it worked, so late
+conflicts and cross-file breakage show up while the agent still has context.
+Re-integration at promotion (above) stays as the safety net.
+
+```bash
+seshx catch-up --check [--sync-target] [--session <id>] [--json]   # report only
+seshx catch-up [--sync-target] [--session <id>] [--json]           # merge the target tip
+seshx catch-up --continue [--session <id>] [--json]                # commit a resolved merge
+seshx catch-up --abort [--session <id>] [--json]                   # drop a conflicted merge
+```
+
+- `--check` reports whether the target has commits the session lacks, which
+  commits (up to 50 listed) and files they change, the files the session
+  changed since its base (committed, uncommitted and untracked), and their
+  `overlap`. `recommendation` is `merge-now` on overlap,
+  `merge-before-validation` without, or `none`.
+- `--sync-target` first fast-forwards the local target from its remote, as
+  [`begin --sync-target`](#delivery-policy-target-sync-and-json-output) does.
+- Without a mode, the target tip is merged into the source branch with a merge
+  commit. Tracked changes must be committed first (`seshx commit`); untracked
+  files may stay. On conflicts the merge stays in the source worktree:
+  resolve and stage the files there, then run `--continue`, which refuses while
+  unmerged files, conflict markers or unstaged changes remain. Until then
+  `commit`, `validate` and `integrate` refuse to run.
+- After a merge, the session's base becomes the merged target commit:
+  validation tiers, changed paths and the integration count only the session's
+  own changes. Validation still runs in full on the merged tree; overlap never
+  shortens it.
+
+Each merge is recorded in `session.targetCatchUps` and the completion summary.
+The catch-up document, `sesh-integrator/catch-up@1`, has `session`, `result`
+(`checked`, `up-to-date`, `merged`, `conflicted`, `continued` or `aborted`),
+`sync`, `targetBranch`, `base`, `head`, `targetCommit`, `moved`, `commitCount`,
+`commits` (`sha`, `subject`), `targetFiles`, `sessionFiles`, `overlap`,
+`recommendation`, `mergeCommit`, `conflictedFiles`, `pending` and `catchUps`.
+A merge reports the target as it was before merging.
 
 ### `resume`
 
@@ -942,7 +983,8 @@ evidence recorded when it was abandoned and any earlier restores.
 ### Machine-readable output
 
 `begin --json`, `status --session <id> --json`, `adopt --json`,
-`integrate --json`, `resume --json` and `policy check` print exactly one JSON
+`integrate --json`, `resume --json`, `catch-up --json` (its own
+[catch-up document](#catch-up)) and `policy check` print exactly one JSON
 document on stdout. A failed `integrate --session <id> --json` or
 `resume --session <id> --json` prints the status document with an added
 `error` object (`code`, `message`); without `--session` it prints the error
@@ -977,6 +1019,9 @@ Status document, `sesh-integrator/session-status@1`:
     "conflictPromptPath": null,
     "localTargetRebuild": null,
     "targetReintegrations": [],
+    "baseCommit": "<sha>",
+    "targetCatchUps": [],
+    "pendingTargetCatchUp": null,
     "rolloutDisposition": "none",
     "rolloutFollowUps": [],
     "integrationBatch": null,
@@ -1021,7 +1066,10 @@ Status document, `sesh-integrator/session-status@1`:
 | `session.awaitingConflictResolution`                    | `true` while a conflict waits to be resolved and staged in `integrationWorktreePath`.                                                                                                                                                  |
 | `session.integrationWorktreePath`, `conflictPromptPath` | Paths for conflict recovery, or `null`.                                                                                                                                                                                                |
 | `session.localTargetRebuild`                            | When the current local target recovery was [rebuilt](#resume) because the target advanced: `previousTargetCommit`, `targetCommit` and `rebuiltAt`; otherwise `null`.                                                                   |
-| `session.targetReintegrations`                          | Automatic [re-integrations](#integrate) after the target moved before promotion, oldest first: `attempt` (1 to 3 within a run), `previousTargetCommit`, `targetCommit` (the target merged), `validatedCommit` and `reintegratedAt`. |
+| `session.targetReintegrations`                          | Automatic [re-integrations](#integrate) after the target moved before promotion, oldest first: `attempt` (1 to 3 within a run), `previousTargetCommit`, `targetCommit` (the target merged), `validatedCommit` and `reintegratedAt`.    |
+| `session.baseCommit`                                    | Commit the session's own changes are measured from: `startCommit`, or the target commit of the last [catch-up](#catch-up).                                                                                                             |
+| `session.targetCatchUps`                                | [Catch-up](#catch-up) merges of the moved target, oldest first: `targetBranch`, `targetCommit`, `previousBase`, `commitCount`, `overlap`, `conflictedFiles`, `startedAt`, `mergeCommit`, `mergedAt`.                                   |
+| `session.pendingTargetCatchUp`                          | A catch-up merge stopped on conflicts (same fields, without `mergeCommit`), or `null`.                                                                                                                                                 |
 | `session.rolloutDisposition`, `rolloutFollowUps`        | `none`, `applied`, `automated`, `manual` or `null`; recorded follow-up actions.                                                                                                                                                        |
 | `session.integrationBatch`                              | [Batch](configuration.md#integration-batching) the session led or joined: `id`, `role`, `leaderSessionId`, `members`, `outcome` (`batched`, `isolated`, `excluded`, `released` or `null`), `stagingCommit`; else `null`.               |
 | `session.delivery`                                      | [Recorded delivery rule](configuration.md#what-a-session-records-and-uses), or `null` without a policy.                                                                                                                                |
