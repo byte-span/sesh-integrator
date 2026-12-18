@@ -53,9 +53,14 @@ async function mergeHeadsOf(worktree: string): Promise<string[]> {
     .filter(Boolean);
 }
 
-/** The unfinished merge in `worktree` and whatever forbids aborting it. */
+/**
+ * The unfinished merge in `worktree` and whatever forbids aborting it.
+ * `closingSessionId` (BYT-260) is a session about to be closed as cancelled:
+ * it never resumes the merge, so it does not count as a session that may.
+ */
 export async function inspectLeftoverMerge(
   worktree: string,
+  closingSessionId?: string,
 ): Promise<LeftoverMerge> {
   const head = await git(["rev-parse", "HEAD"], worktree);
   const mergeHeads = await mergeHeadsOf(worktree);
@@ -101,6 +106,7 @@ export async function inspectLeftoverMerge(
   }
   for (const session of sessions) {
     if (terminalStatuses.includes(session.status)) continue;
+    if (session.id === closingSessionId) continue;
     if (!session.readyCommit || !mergeHeads.includes(session.readyCommit))
       continue;
     if (

@@ -463,18 +463,229 @@ it("BYT-249: --cancelled closes a cancelled ticket's session and releases the lo
   expect(await readFile(join(review.worktreePath, "draft.txt"), "utf8")).toBe(
     "kept\n",
   );
-  // A session with staging state is still refused.
-  const staged = await f.clone(base, "staged", {
+});
+
+/**
+ * BYT-260: a cancelled ticket's session as BYT-218's was left: a validated
+ * staging commit on the staging branch, the target moved on, and a local
+ * target recovery stopped mid-merge in its own recovery worktree.
+ */
+async function stagedCancellation(f: Awaited<ReturnType<typeof fixture>>) {
+  const base = await f.begin("BYT-218: Cancelled work");
+  await writeFile(join(base.worktreePath, "feature.txt"), "feature\n");
+  f.git(["add", "feature.txt"], base.worktreePath);
+  f.git(["commit", "-m", "feature"], base.worktreePath);
+  const ready = f.git(["rev-parse", "HEAD"], base.worktreePath);
+  const staging = "sesh-integrator/integration";
+  const staged = f.git([
+    "commit-tree",
+    `${ready}^{tree}`,
+    "-p",
+    base.startCommit,
+    "-p",
+    ready,
+    "-m",
+    `Integrate ${base.id}`,
+  ]);
+  f.git(["branch", "-f", staging, staged]);
+  // The target moved on after the staging commit was made.
+  await writeFile(join(f.repo, "later.txt"), "later\n");
+  f.git(["add", "later.txt"]);
+  f.git(["commit", "-m", "later"]);
+  const target = f.git(["rev-parse", "main"]);
+  const recovery = join(f.root, "recovery", base.id, "local-1");
+  f.git(["worktree", "add", "--detach", recovery, staged]);
+  f.git(["merge", "--no-ff", "--no-commit", "main"], recovery);
+  const bundle = join(f.runtime, "recovery-bundles", base.id, "attempt");
+  await mkdir(bundle, { recursive: true });
+  await writeFile(join(bundle, "manifest.json"), '{"version":1}\n');
+  const session = await f.clone(base, "staged", {
     status: "needs_review",
-    integratedCommit: base.startCommit,
+    readyCommit: ready,
+    integratedCommit: staged,
+    targetBranch: "main",
+    targetCommitBeforeIntegration: base.startCommit,
+    recoveryPhase: "local_target",
+    localTargetRecovery: {
+      baseCommit: staged,
+      targetCommit: target,
+      stagingBefore: staged,
+      worktree: recovery,
+    },
+    integrationWorktreePath: recovery,
+    integrationWorktreeDetached: true,
+    recoveryBundle: {
+      version: 1,
+      attemptId: "attempt",
+      path: bundle,
+      manifestHash: "hash",
+      state: "open",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
   });
-  expect(
+  const repoLock = join(f.runtime, "locks", `${base.repositoryId}.lock`);
+  const shared = join(f.runtime, "worktrees", base.repositoryId);
+  const owner = (sessionId: string, pid: number) =>
+    JSON.stringify({
+      pid,
+      hostname: hostname(),
+      sessionId,
+      acquiredAt: new Date(0).toISOString(),
+      startedAt: new Date(0).toISOString(),
+    });
+  const cancel = (code = 0) =>
     f.run(
-      ["abandon", "--session", staged.id, "--cancelled", "--reason", "x"],
+      [
+        "abandon",
+        "--session",
+        session.id,
+        "--cancelled",
+        "--reason",
+        "BYT-218 was cancelled",
+      ],
       f.repo,
-      1,
-    ),
-  ).toContain("staging or promotion state");
+      code,
+    );
+  return {
+    session,
+    staging,
+    staged,
+    target,
+    recovery,
+    bundle,
+    repoLock,
+    shared,
+    owner,
+    cancel,
+  };
+}
+
+it("BYT-260: --cancelled closes a dead session stopped mid-merge with a staging commit, keeps its recovery data and takes its work off staging", async () => {
+  const f = await fixture();
+  const c = await stagedCancellation(f);
+  const dead = spawnSync(process.execPath, ["-e", "0"]).pid!;
+  await writeFile(c.repoLock, c.owner(c.session.id, dead));
+  // The shared integration worktree has staging checked out, clean.
+  f.git(["worktree", "add", c.shared, c.staging]);
+
+  const output = c.cancel();
+  const ref = `refs/sesh-integrator/abandoned/${c.session.id}/staging-${c.staged}`;
+  expect(output).toContain(`Abandoned ${c.session.id} at `);
+  expect(output).toContain(`kept: recovery bundle ${c.bundle} (open)`);
+  expect(output).toContain(
+    `kept: recovery worktree ${c.recovery} with its unfinished merge`,
+  );
+  expect(output).toContain(`kept: staging commit ${c.staged} as ${ref}`);
+  expect(output).toContain(
+    `cleanup: Moved staging branch ${c.staging} from ${c.staged} back to main at ${c.target}`,
+  );
+  expect(output).toContain(
+    `cleanup: Removed stale lock ${c.repoLock} of ${c.session.id} (ticket BYT-218, session abandoned; dead pid ${dead}`,
+  );
+  const saved = await f.record(c.session.id);
+  expect(saved.status).toBe("abandoned");
+  expect(saved.abandonment).toMatchObject({ previousStatus: "needs_review" });
+  // The lock is released, and staging no longer carries the cancelled work.
+  await expect(lstat(c.repoLock)).rejects.toThrow();
+  expect(f.git(["rev-parse", c.staging])).toBe(c.target);
+  expect(f.git(["rev-parse", "HEAD"], c.shared)).toBe(c.target);
+  expect(f.git(["status", "--porcelain"], c.shared)).toBe("");
+  // Recovery data stays: the commit as a ref, the bundle, the merge.
+  expect(f.git(["rev-parse", ref])).toBe(c.staged);
+  expect(await readFile(join(c.bundle, "manifest.json"), "utf8")).toContain(
+    "version",
+  );
+  expect(f.git(["rev-parse", "MERGE_HEAD"], c.recovery)).toBe(c.target);
+  expect(f.git(["rev-parse", "main"])).toBe(c.target);
+});
+
+it("BYT-260: --cancelled takes a staging commit off staging under its own lock when no lock was left", async () => {
+  const f = await fixture();
+  const c = await stagedCancellation(f);
+  await f.save({
+    ...(await f.record(c.session.id)),
+    status: "promotion_pending",
+    recoveryPhase: "promotion",
+  });
+  const output = c.cancel();
+  expect(output).toContain("(was promotion_pending,");
+  expect(output).toContain(
+    `cleanup: Moved staging branch ${c.staging} from ${c.staged} back to main`,
+  );
+  expect(f.git(["rev-parse", c.staging])).toBe(c.target);
+  await expect(lstat(c.repoLock)).rejects.toThrow();
+});
+
+it("BYT-260: --cancelled refuses, with a Fix line, when the staging commit shares staging with other work or another session holds the lock", async () => {
+  const f = await fixture();
+  const c = await stagedCancellation(f);
+  const before = await f.raw(c.session.id);
+
+  // Another session's live integration holds the lock: untouched.
+  await writeFile(c.repoLock, c.owner("session_other", process.pid));
+  const busy = c.cancel(1);
+  expect(busy).toContain(
+    `Refusing to abandon ${c.session.id}: its staging commit ${c.staged} must be taken off staging branch ${c.staging}, but session_other holds the repository lock`,
+  );
+  expect(busy).toContain(
+    "Nothing was changed.\nFix: Wait for session_other to finish integrating, then rerun this command.",
+  );
+  expect(JSON.parse(await readFile(c.repoLock, "utf8")).sessionId).toBe(
+    "session_other",
+  );
+  await rm(c.repoLock);
+
+  // Later staging work built on its commit.
+  const later = f.git([
+    "commit-tree",
+    `${c.staged}^{tree}`,
+    "-p",
+    c.staged,
+    "-m",
+    "Integrate later",
+  ]);
+  f.git(["branch", "-f", c.staging, later]);
+  const dead = spawnSync(process.execPath, ["-e", "0"]).pid!;
+  await writeFile(c.repoLock, c.owner(c.session.id, dead));
+  const refused = c.cancel(1);
+  expect(refused).toContain(
+    `has later work built on its staging commit ${c.staged}`,
+  );
+  expect(refused).toMatch(
+    /Nothing was changed\.\nFix: Run seshx status, finish the sessions integrated after it/,
+  );
+  expect(await f.raw(c.session.id)).toBe(before);
+  expect(f.git(["rev-parse", c.staging])).toBe(later);
+  expect(JSON.parse(await readFile(c.repoLock, "utf8")).pid).toBe(dead);
+  expect(f.git(["rev-parse", "MERGE_HEAD"], c.recovery)).toBe(c.target);
+  expect(f.git(["for-each-ref", "refs/sesh-integrator/abandoned"])).toBe("");
+
+  // Another unfinished session's merge in the shared integration worktree.
+  f.git(["branch", "-f", c.staging, c.staged]);
+  f.git(["worktree", "add", c.shared, c.staging]);
+  await writeFile(join(c.shared, "other.txt"), "other\n");
+  f.git(["add", "other.txt"], c.shared);
+  f.git(["commit", "-m", "other"], c.shared);
+  const otherReady = f.git(["rev-parse", "HEAD"], c.shared);
+  f.git(["reset", "--hard", c.staged], c.shared);
+  f.git(["merge", "--no-ff", "--no-commit", otherReady], c.shared);
+  const other = await f.clone(c.session, "other", {
+    status: "needs_review",
+    readyCommit: otherReady,
+    integratedCommit: undefined,
+    integrationWorktreePath: c.shared,
+  });
+  const merging = c.cancel(1);
+  expect(merging).toContain(
+    `MERGE_HEAD ${otherReady} is the ready commit of unfinished session ${other.id}`,
+  );
+  expect(merging).toContain(
+    "Nothing was changed.\nFix: Finish or resume the unfinished session named above first, then rerun this command.",
+  );
+  expect(await f.raw(c.session.id)).toBe(before);
+  expect(f.git(["rev-parse", "MERGE_HEAD"], c.shared)).toBe(otherReady);
+  expect(f.git(["rev-parse", c.staging])).toBe(c.staged);
+  expect(JSON.parse(await readFile(c.repoLock, "utf8")).pid).toBe(dead);
 });
 
 it("requires --include-unsaved for uncommitted or unintegrated work", async () => {

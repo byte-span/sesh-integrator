@@ -329,13 +329,23 @@ export async function reclaimFinishedOwnerLock(
   owner: LockMetadata,
   ownerSession: LockOwnerSession,
   integrationWorktree: string,
+  /**
+   * BYT-260: more cleanup that needs integrations kept out, run under the
+   * reclaim lock after any leftover merge is saved and aborted and before the
+   * dead lock is removed. Returns its report lines.
+   */
+  underLock?: () => Promise<string[]>,
 ): Promise<string[]> {
   const stale = `Stale lock for ${owner.sessionId} (${ownerSession.label}) has a dead PID ${owner.pid} on ${owner.hostname}`;
   const removed = `Removed stale lock ${lockPath} of ${owner.sessionId} (${ownerSession.label}; dead pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt})`;
   const recovery = await inspectStaleLock(integrationWorktree);
+  const extra: string[] = [];
   if (recovery.safe) {
-    await reclaimDeadLock(lockPath, owner);
+    await reclaimDeadLock(lockPath, owner, async () => {
+      if (underLock) extra.push(...(await underLock()));
+    });
     return [
+      ...extra,
       `${removed}: ${recovery.reason === "clean" ? "its integration worktree is clean" : recovery.reason}.`,
     ];
   }
@@ -360,11 +370,45 @@ export async function reclaimFinishedOwnerLock(
       pid: owner.pid,
       lockPath,
     });
+    if (underLock) extra.push(...(await underLock()));
   });
   return [
     savedMergeLine(integrationWorktree, saved!),
+    ...extra,
     `${removed}: it left that merge behind and never comes back to finish it.`,
   ];
+}
+
+/**
+ * BYT-260: why `reclaimFinishedOwnerLock` would keep the dead lock of
+ * `closingSessionId` once that session is closed, with one safe fix; undefined
+ * when the lock would be released. Checked before the session is closed, so a
+ * cancelled session is refused instead of closed with its lock kept.
+ */
+export async function finishedOwnerLockBlocker(
+  integrationWorktree: string,
+  closingSessionId: string,
+): Promise<{ reason: string; fix: string } | undefined> {
+  const recovery = await inspectStaleLock(integrationWorktree);
+  if (recovery.safe) return undefined;
+  if (!recovery.merge)
+    return {
+      reason: `the shared integration worktree ${integrationWorktree} is dirty, so its repository lock could not be released`,
+      fix: `Run git -C "${integrationWorktree}" status, keep or discard what is left there, then rerun this command.`,
+    };
+  const merge = await inspectLeftoverMerge(
+    integrationWorktree,
+    closingSessionId,
+  );
+  if (!merge.blockers.length) return undefined;
+  return {
+    reason: `the shared integration worktree ${integrationWorktree} holds an unfinished Git merge that cannot be saved and aborted automatically, because ${merge.blockers.join("; ")}`,
+    fix: merge.blockers.some((blocker) =>
+      blocker.includes("unfinished session"),
+    )
+      ? "Finish or resume the unfinished session named above first, then rerun this command."
+      : `Run git -C "${integrationWorktree}" merge --abort (it discards only that unfinished integration merge), then rerun this command.`,
+  };
 }
 
 /**
