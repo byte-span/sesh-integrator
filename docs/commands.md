@@ -1264,8 +1264,11 @@ safe next step when:
 - it holds or waits for the repository lock with a process that may still run,
   or its record lock is present;
 - its staging commit shares the staging branch with other work not yet on the
-  target (later or earlier staging commits), or another session holds the
-  repository lock while staging must move;
+  target (later staging commits, or earlier ones of another session or of no
+  known session), or another session holds the repository lock while staging
+  must move. The session's own earlier integration commits and source commits,
+  left underneath when it was integrated again after the target moved, are
+  dropped with it;
 - the shared integration worktree is dirty, has staging checked out with local
   changes, or holds a merge that cannot be saved and aborted, such as another
   unfinished session's merge or one with unresolved files.

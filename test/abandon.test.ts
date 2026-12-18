@@ -688,6 +688,136 @@ it("BYT-260: --cancelled refuses, with a Fix line, when the staging commit share
   expect(JSON.parse(await readFile(c.repoLock, "utf8")).pid).toBe(dead);
 });
 
+/**
+ * BYT-262: BYT-218's shape. The session was integrated, the target moved, and
+ * it was re-integrated on top of its own earlier integration commit, then
+ * cancelled with a dead lock owner. `underneath` names the session whose
+ * integration commit sits below the latest one.
+ */
+async function reintegratedCancellation(
+  f: Awaited<ReturnType<typeof fixture>>,
+  underneath?: string,
+) {
+  const base = await f.begin("BYT-218: Cancelled work");
+  const id = `${base.id}_staged`;
+  await writeFile(join(base.worktreePath, "feature.txt"), "feature\n");
+  f.git(["add", "feature.txt"], base.worktreePath);
+  f.git(["commit", "-m", "feature"], base.worktreePath);
+  const ready = f.git(["rev-parse", "HEAD"], base.worktreePath);
+  const staging = "sesh-integrator/integration";
+  const first = f.git([
+    "commit-tree",
+    `${ready}^{tree}`,
+    "-p",
+    base.startCommit,
+    "-p",
+    ready,
+    "-m",
+    `Integrate ${underneath ?? id}: BYT-218: Cancelled work`,
+  ]);
+  // The target moved on, and the session was integrated again on top.
+  await writeFile(join(f.repo, "later.txt"), "later\n");
+  f.git(["add", "later.txt"]);
+  f.git(["commit", "-m", "later"]);
+  const target = f.git(["rev-parse", "main"]);
+  const staged = f.git([
+    "commit-tree",
+    `${target}^{tree}`,
+    "-p",
+    first,
+    "-p",
+    target,
+    "-m",
+    `Integrate ${id}: BYT-218: Cancelled work`,
+  ]);
+  f.git(["branch", "-f", staging, staged]);
+  const bundle = join(f.runtime, "recovery-bundles", id, "attempt");
+  await mkdir(bundle, { recursive: true });
+  await writeFile(join(bundle, "manifest.json"), '{"version":1}\n');
+  const session = await f.clone(base, "staged", {
+    status: "needs_review",
+    readyCommit: ready,
+    integratedCommit: staged,
+    targetBranch: "main",
+    targetCommitBeforeIntegration: base.startCommit,
+    recoveryPhase: "promotion",
+    recoveryBundle: {
+      version: 1,
+      attemptId: "attempt",
+      path: bundle,
+      manifestHash: "hash",
+      state: "open",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
+  });
+  const repoLock = join(f.runtime, "locks", `${base.repositoryId}.lock`);
+  const dead = spawnSync(process.execPath, ["-e", "0"]).pid!;
+  await writeFile(
+    repoLock,
+    JSON.stringify({
+      pid: dead,
+      hostname: hostname(),
+      sessionId: session.id,
+      acquiredAt: new Date(0).toISOString(),
+      startedAt: new Date(0).toISOString(),
+    }),
+  );
+  const cancel = (code = 0) =>
+    f.run(
+      [
+        "abandon",
+        "--session",
+        session.id,
+        "--cancelled",
+        "--reason",
+        "BYT-218 was cancelled",
+      ],
+      f.repo,
+      code,
+    );
+  return { session, staging, staged, target, bundle, repoLock, dead, cancel };
+}
+
+it("BYT-262: --cancelled takes a re-integrated session off staging when only its own earlier integration sits underneath", async () => {
+  const f = await fixture();
+  const c = await reintegratedCancellation(f);
+  const output = c.cancel();
+  const ref = `refs/sesh-integrator/abandoned/${c.session.id}/staging-${c.staged}`;
+  expect(output).toContain(`Abandoned ${c.session.id} at `);
+  expect(output).toContain(`kept: recovery bundle ${c.bundle} (open)`);
+  expect(output).toContain(
+    `cleanup: Moved staging branch ${c.staging} from ${c.staged} back to main at ${c.target}`,
+  );
+  expect(output).toContain(
+    `cleanup: Removed stale lock ${c.repoLock} of ${c.session.id} (ticket BYT-218, session abandoned; dead pid ${c.dead}`,
+  );
+  expect((await f.record(c.session.id)).status).toBe("abandoned");
+  await expect(lstat(c.repoLock)).rejects.toThrow();
+  expect(f.git(["rev-parse", c.staging])).toBe(c.target);
+  expect(f.git(["rev-parse", ref])).toBe(c.staged);
+  expect(await readFile(join(c.bundle, "manifest.json"), "utf8")).toContain(
+    "version",
+  );
+  expect(f.git(["rev-parse", "main"])).toBe(c.target);
+});
+
+it("BYT-262: --cancelled still refuses when another session's integration sits underneath", async () => {
+  const f = await fixture();
+  const c = await reintegratedCancellation(f, "session_other");
+  const before = await f.raw(c.session.id);
+  const refused = c.cancel(1);
+  expect(refused).toContain(
+    `Refusing to abandon ${c.session.id}: its staging commit ${c.staged} sits on earlier staging work that is not on main yet`,
+  );
+  expect(refused).toMatch(
+    /Nothing was changed\.\nFix: Run seshx status, finish the sessions integrated before it/,
+  );
+  expect(await f.raw(c.session.id)).toBe(before);
+  expect(f.git(["rev-parse", c.staging])).toBe(c.staged);
+  expect(JSON.parse(await readFile(c.repoLock, "utf8")).pid).toBe(c.dead);
+  expect(f.git(["for-each-ref", "refs/sesh-integrator/abandoned"])).toBe("");
+});
+
 it("requires --include-unsaved for uncommitted or unintegrated work", async () => {
   const f = await fixture();
   const dirty = await f.begin("Dirty");
