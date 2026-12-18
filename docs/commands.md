@@ -1241,20 +1241,44 @@ left:
 seshx abandon --session <session-id> --cancelled --reason "BYT-218 was cancelled"
 ```
 
-It closes `active`, `needs_review` and `validation_pending` sessions, keeping
-uncommitted work in the worktree (no `--include-unsaved` needed). It refuses,
-changing nothing, when the session has a staging or promoted commit, a
-recovery phase or local target recovery, is `ready` or `promotion_pending`,
-holds or waits for the repository lock with a process that may still run, or
-its record lock is present.
+It closes `active`, `needs_review`, `validation_pending` and
+`promotion_pending` sessions, keeping uncommitted work in the worktree (no
+`--include-unsaved` needed). Sessions with staging or recovery state close too,
+such as one stopped mid-merge in local target recovery with a staging commit:
+
+- Its recovery bundle, its own recovery worktree and any unfinished merge in
+  it stay where they are.
+- Its staging commit is kept as
+  `refs/sesh-integrator/abandoned/<session-id>/staging-<commit>`.
+- When the staging branch holds that commit and nothing else beyond the
+  target, staging moves back to the target, so the cancelled work is never
+  promoted. This happens only while the repository lock keeps integrations
+  out: under the session's dead lock before it is removed, or under a lock
+  taken for the move. A clean shared integration worktree with staging checked
+  out moves with it.
+
+It refuses, changing nothing, and prints the reason and a `Fix:` line with one
+safe next step when:
+
+- the session is `ready`, or its work was already promoted;
+- it holds or waits for the repository lock with a process that may still run,
+  or its record lock is present;
+- its staging commit shares the staging branch with other work not yet on the
+  target (later or earlier staging commits), or another session holds the
+  repository lock while staging must move;
+- the shared integration worktree is dirty, has staging checked out with local
+  changes, or holds a merge that cannot be saved and aborted, such as another
+  unfinished session's merge or one with unresolved files.
 
 After closing it, the repository lock its dead process holds is reclaimed and
 its build-queue entries are released, as described in
 [stale locks and leftovers](#stale-locks-and-leftovers-of-finished-sessions),
-including saving and aborting a merge it left in the integration worktree.
-Each cleanup prints a `cleanup:` line; anything kept prints a `kept:` line
-with the reason. Branches, worktrees and commits stay. `restore` reopens the
-session as before.
+including saving and aborting a merge it left in the shared integration
+worktree. Another session's lock or merge is never touched. Each cleanup prints
+a `cleanup:` line; anything kept prints a `kept:` line with the reason.
+Branches, worktrees and commits stay. `restore` reopens the session as before;
+if staging was moved, its staging commit is no longer on staging, so check
+`seshx status --session <session-id>` before resuming it.
 
 #### Batch abandon
 
