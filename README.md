@@ -247,6 +247,8 @@ Failed validation or blocked target promotion also preserves recovery state.
 Inspect the reported cause before retrying. Never delete locks or reset a
 worktree to force progress. [Recovery details →](docs/commands.md#resume)
 
+[`seshx abandon --cancelled`](docs/commands.md#closing-a-cancelled-tasks-session) closes a cancelled ticket's session even with staging or recovery state and releases its dead lock.
+
 Two validation failures usually come from the environment, not the code:
 
 - **`Command process group N still exists after exit`.** A validation command
