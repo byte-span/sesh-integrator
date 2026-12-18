@@ -13,8 +13,9 @@ import { worktreePaths } from "./worktree-location.js";
  * nothing else beyond the target, staging moves back to the target. The
  * commit is kept first as `refs/sesh-integrator/abandoned/<session>/staging-<sha>`
  * (its recovery bundle, when it has one, keeps its own refs too). When later
- * or earlier work not yet on the target shares the staging history, nothing
- * is moved and the session is not closed.
+ * work, or earlier work of another session (BYT-262: the session's own earlier
+ * integrations count as its own), not yet on the target shares the staging
+ * history, nothing is moved and the session is not closed.
  */
 
 export interface Refusal {
@@ -92,6 +93,54 @@ async function checkouts(repo: string, branch: string): Promise<string[]> {
 }
 
 /**
+ * BYT-262: whether every commit under the staging commit's first parent that
+ * is not on the target is the session's own work, so moving staging back to
+ * the target drops nothing else. A session re-integrated after the target
+ * moved leaves its earlier integration commit underneath; that commit
+ * (subject `Integrate <session>`) and the session's source commits (from its
+ * start commit to its ready commit) count as its own. Any other commit, from
+ * another session or none, is someone else's work.
+ */
+async function earlierWorkIsOwn(
+  session: Session,
+  repo: string,
+  staged: string,
+  targetHead: string,
+): Promise<boolean | "error"> {
+  const earlier = await run(
+    "git",
+    ["log", "--format=%H%x00%s", `${staged}^1`, `^${targetHead}`, "--"],
+    { cwd: repo },
+  );
+  if (earlier.code !== 0) return "error";
+  const commits = earlier.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, subject = ""] = line.split("\0");
+      return { sha: sha!, subject };
+    });
+  if (!commits.length) return true;
+  let source = new Set<string>();
+  if (session.readyCommit) {
+    const own = await run(
+      "git",
+      ["rev-list", session.readyCommit, `^${session.startCommit}`, "--"],
+      { cwd: repo },
+    );
+    if (own.code !== 0) return "error";
+    source = new Set(own.stdout.split(/\r?\n/).filter(Boolean));
+  }
+  const integration = `Integrate ${session.id}`;
+  return commits.every(
+    ({ sha, subject }) =>
+      source.has(sha) ||
+      subject === integration ||
+      subject.startsWith(`${integration}:`),
+  );
+}
+
+/**
  * What closing the cancelled `session` must do to the staging branch. Read
  * only. `sharedMergeCleared` says an unfinished merge in the shared
  * integration worktree will be saved and aborted first (the session holds the
@@ -159,11 +208,7 @@ export async function planCancelledStaging(
         fix: `Run seshx status, finish the sessions integrated after it so ${target} includes that work, then rerun this command.`,
       },
     };
-  const parent = await run("git", ["rev-parse", `${staged}^1`], { cwd: repo });
-  const below =
-    parent.code === 0
-      ? await ancestor(repo, parent.stdout.trim(), targetHead)
-      : "error";
+  const below = await earlierWorkIsOwn(session, repo, staged, targetHead);
   if (below === "error") return { kind: "refuse", refusal: inspectError };
   if (!below)
     return {
