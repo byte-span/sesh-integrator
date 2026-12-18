@@ -43,7 +43,7 @@ seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch]
 seshx commit --message "Implement feature" [--session <session-id>]
 seshx validate [--session <session-id>] [--progress-json]
 seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--progress-json]
-seshx resume [--session <session-id>] [--progress-json]
+seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
 seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
 seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness <name>] [--policy-file <path>] [--sync-target] [--json]
 seshx guidance cloud-sandbox
@@ -61,6 +61,7 @@ seshx sessions audit [--repo <path>] [--idle-days <n>] [--json]
 seshx sessions idle --repo <path>
 seshx abandon --session <session-id> --reason "..." [--include-unsaved]
 seshx abandon --session <session-id> --superseded-by <session-id> [--reason "..."] [--include-unsaved]
+seshx abandon --session <session-id> --cancelled --reason "..."
 seshx abandon --all [--repo <path>] [--idle-days <n>] [--bucket <list>] [--include-unsaved] [--apply --reason "..."]
 seshx restore --session <session-id>
 seshx reconcile [repo-path] [--apply]
@@ -627,6 +628,37 @@ the source worktree. `resume` reacquires the repository lock, verifies the exact
 source commit, integration HEAD, merge target, branch, and resolved index, then
 validates and commits. This default path makes no nested model request.
 
+#### Stale locks and leftovers of finished sessions
+
+A lock whose owner process is gone on this computer is reclaimed by the next
+command that needs it, only when its session is finished (`succeeded`,
+`no_changes`, `abandoned`, or no record) and is not the one asking:
+
+- A clean integration worktree: the lock is removed.
+- An unfinished merge there, with no unresolved files and no unstaged or
+  untracked changes, that no unfinished session may resume (none has a
+  `MERGE_HEAD` as its ready commit and this worktree as its integration
+  worktree): the staged result is saved, the merge is aborted, then the lock is
+  removed. The backup is a ref, `refs/sesh-integrator/stale-merges/<time>-<session>`,
+  pointing at the staged tree, plus `merge.json` and `staged.diff` in
+  `~/.sesh-integrator/stale-merges/<time>-<session>/`. Inspect it with the
+  `git diff` command `merge.json` names.
+- Anything else stops with the exact fix, changing nothing.
+
+An unfinished owner session, or a live owner process, is never touched: the
+error names `seshx resume --session <id>`, or `seshx abandon --session <id>
+--cancelled` when its task was cancelled.
+
+Build-queue command entries left `running` by a dead owner are released the
+same way by the next queued command, once the owner's session record is
+finished and no process it started still runs: none names it as parent or
+process group, and on Linux none works inside its directory. A session with no
+record in this runtime, or a process that may still run, keeps the entry and
+the `queue recover` instructions. Validation turns of dead owners were already
+released at the next turn.
+
+Each cleanup prints one line naming what was removed and where its backup is.
+
 Set `conflictResolutionMode` to `nested-agent` to invoke the session's recorded
 harness for conflict resolution. `nested-codex` remains a compatibility alias
 for the same mode. Nested calls require the selected CLI's local authentication
@@ -699,6 +731,18 @@ the recovery recorded when it started:
   `needs_review` with a message naming the commits, for ancestry review.
 
 Stale recovery worktrees are preserved in every case.
+
+A recovery snapshot that failed validation is replayed unchanged while the
+local target stays where it was. When the target has advanced past the commit
+the snapshot merged, such as with a fix for a file the session never changed,
+`resume` rebuilds the reconciliation instead: the stale snapshot moves to
+`localTargetRecoveryHistory`, a new recovery worktree merges the current target
+into the session's validated result, and full validation runs. The output names
+both target commits, and `resume --json` and `status --json` report them in
+`session.localTargetRebuild`. A conflict while rebuilding stops with the
+conflicted files named; resolve and stage them in the new worktree, then
+resume. A staged correction passed with `--accept-staged-resolution`, and a
+rewritten target, keep the old snapshot.
 
 A validation failure leaves that session's integration worktree intact, records `validation_pending`, releases the one-shot lock, and exits nonzero so the agent can assess the evidence and resume safely. An unresolved conflict records `needs_review`. Later sessions use detached session-owned integration worktrees when the canonical worktree contains preserved review state, and atomically advance staging only after validation. A failed post-integration command also records `needs_review`, but preserves the already-promoted target commit; its command, exit code, stdout, and stderr remain in the session record for diagnosis. If post-integration commands are configured and the target is not checked out in exactly one clean accessible worktree, promotion remains pending. Post-integration commands are skipped when the ready commit was already present and the staging branch did not advance. The source worktree is never modified.
 
@@ -879,8 +923,11 @@ evidence recorded when it was abandoned and any earlier restores.
 
 ### Machine-readable output
 
-`begin --json`, `status --session <id> --json`, `adopt --json` and
-`policy check` print exactly one JSON document on stdout. Human output goes to stderr. This section is the
+`begin --json`, `status --session <id> --json`, `adopt --json`,
+`resume --json` and `policy check` print exactly one JSON document on stdout.
+A failed `resume --session <id> --json` prints the status document with an
+added `error` object (`code`, `message`); without `--session` it prints the
+error document. Human output goes to stderr. This section is the
 canonical description of these formats. Within a schema version, fields may be
 added but never removed or retyped; consumers should ignore unknown fields.
 
@@ -909,6 +956,7 @@ Status document, `sesh-integrator/session-status@1`:
     "awaitingConflictResolution": false,
     "integrationWorktreePath": null,
     "conflictPromptPath": null,
+    "localTargetRebuild": null,
     "rolloutDisposition": "none",
     "rolloutFollowUps": [],
     "integrationBatch": null,
@@ -952,6 +1000,7 @@ Status document, `sesh-integrator/session-status@1`:
 | `session.latestError`                                   | Last recorded failure, or `null`.                                                                                                                                                                                                      |
 | `session.awaitingConflictResolution`                    | `true` while a conflict waits to be resolved and staged in `integrationWorktreePath`.                                                                                                                                                  |
 | `session.integrationWorktreePath`, `conflictPromptPath` | Paths for conflict recovery, or `null`.                                                                                                                                                                                                |
+| `session.localTargetRebuild`                            | When the current local target recovery was [rebuilt](#resume) because the target advanced: `previousTargetCommit`, `targetCommit` and `rebuiltAt`; otherwise `null`.                                                                   |
 | `session.rolloutDisposition`, `rolloutFollowUps`        | `none`, `applied`, `automated`, `manual` or `null`; recorded follow-up actions.                                                                                                                                                        |
 | `session.integrationBatch`                              | [Batch](configuration.md#integration-batching) the session led or joined: `id`, `role`, `leaderSessionId`, `members`, `outcome` (`batched`, `isolated`, `excluded`, `released` or `null`), `stagingCommit`; else `null`.               |
 | `session.delivery`                                      | [Recorded delivery rule](configuration.md#what-a-session-records-and-uses), or `null` without a policy.                                                                                                                                |
@@ -1181,6 +1230,55 @@ integrate, resume, finish or edit its checklist, so they cannot reopen it. Run
 `abandon` and `restore` with a coordinator that supports them. A coordinator
 that predates abandon and is already running a command for the session may
 still save over the record; abandon only sessions nobody is using.
+
+#### Closing a cancelled task's session
+
+When the task a session works on was cancelled, for example a ticket a worker
+service delivers, close the session and release what its stopped processes
+left:
+
+```bash
+seshx abandon --session <session-id> --cancelled --reason "BYT-218 was cancelled"
+```
+
+It closes `active`, `needs_review`, `validation_pending` and
+`promotion_pending` sessions, keeping uncommitted work in the worktree (no
+`--include-unsaved` needed). Sessions with staging or recovery state close too,
+such as one stopped mid-merge in local target recovery with a staging commit:
+
+- Its recovery bundle, its own recovery worktree and any unfinished merge in
+  it stay where they are.
+- Its staging commit is kept as
+  `refs/sesh-integrator/abandoned/<session-id>/staging-<commit>`.
+- When the staging branch holds that commit and nothing else beyond the
+  target, staging moves back to the target, so the cancelled work is never
+  promoted. This happens only while the repository lock keeps integrations
+  out: under the session's dead lock before it is removed, or under a lock
+  taken for the move. A clean shared integration worktree with staging checked
+  out moves with it.
+
+It refuses, changing nothing, and prints the reason and a `Fix:` line with one
+safe next step when:
+
+- the session is `ready`, or its work was already promoted;
+- it holds or waits for the repository lock with a process that may still run,
+  or its record lock is present;
+- its staging commit shares the staging branch with other work not yet on the
+  target (later or earlier staging commits), or another session holds the
+  repository lock while staging must move;
+- the shared integration worktree is dirty, has staging checked out with local
+  changes, or holds a merge that cannot be saved and aborted, such as another
+  unfinished session's merge or one with unresolved files.
+
+After closing it, the repository lock its dead process holds is reclaimed and
+its build-queue entries are released, as described in
+[stale locks and leftovers](#stale-locks-and-leftovers-of-finished-sessions),
+including saving and aborting a merge it left in the shared integration
+worktree. Another session's lock or merge is never touched. Each cleanup prints
+a `cleanup:` line; anything kept prints a `kept:` line with the reason.
+Branches, worktrees and commits stay. `restore` reopens the session as before;
+if staging was moved, its staging commit is no longer on staging, so check
+`seshx status --session <session-id>` before resuming it.
 
 #### Batch abandon
 

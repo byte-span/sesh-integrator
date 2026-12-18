@@ -74,7 +74,10 @@ names its position and capacity. Matching-validation reuse waits
 If a running entry's owner process has exited, waiters fail at once instead of
 waiting out the deadline. The error names each orphaned entry and the exact
 `seshx queue recover <entry-id> --confirmed-stopped` command; see
-[recovery](#cancellation-and-recovery).
+[recovery](#cancellation-and-recovery). An entry whose session is finished and
+whose processes are confirmed gone is released automatically instead, with a
+line saying so; see
+[stale locks and leftovers](commands.md#stale-locks-and-leftovers-of-finished-sessions).
 
 ### Settings file
 
@@ -370,8 +373,11 @@ PowerShell uses `$env:SESH_VITEST_MAX_WORKERS = '15'`. Vitest's own
 `--maxWorkers` flag also takes precedence. Other repositories configure their
 own runner's worker limit the same way.
 
-The suite keeps its 30 s test and hook timeouts (`pnpm test` passes
-`--testTimeout=30000 --hookTimeout=30000`). They were reviewed on 2026-10-20 on
+The suite sets 90 s test and hook timeouts on macOS and Linux (180 s on
+Windows) in `vitest.config.ts`; `pnpm test` passes no timeout flags. On
+2026-12-18 the former 30 s limit failed 10 of 38 Git-heavy tests on a loaded
+macOS host, with many passing at 25-30 s and `test/local-install.test.ts` at
+34-44 s. The measurements below, from 2026-10-20 under the old 30 s limit, were taken on
 a 16-thread, 11 GB WSL host with the queue at concurrency `2` and both slots
 running full suites with 7 workers each. Two measured runs passed 494 tests (2 skipped)
 in 352 s and 358 s. The slowest test took 18.0 s, including its

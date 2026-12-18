@@ -16,7 +16,9 @@ export default defineConfig(async () => {
     );
   // Windows starts processes about four times slower than Linux and macOS,
   // and Git-heavy tests spawn hundreds of them; hosted runners vary twofold.
-  const timeout = process.platform === "win32" ? 180_000 : 30_000;
+  // On macOS and Linux, loaded hosts ran Git-heavy CLI tests at 25-45 s, so
+  // 30 s failed on main; 90 s leaves about 2x headroom over the slowest.
+  const timeout = process.platform === "win32" ? 180_000 : 90_000;
   return {
     test: {
       testTimeout: timeout,

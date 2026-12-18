@@ -8,12 +8,19 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { availableParallelism, homedir, hostname, totalmem } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { connect, createServer, type Server } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { withCleanup } from "./file-lock.js";
 import { replaceFile } from "./replace-file.js";
+import { describeLockOwner } from "./lock.js";
+import {
+  processSnapshot,
+  processTree,
+  processWorkingDirectories,
+  type ProcessEntry,
+} from "./process-tree.js";
 
 export interface QueueSettings {
   concurrency: number | "auto" | "unlimited";
@@ -488,10 +495,18 @@ export async function acquireBuildSlot(
           const position = waiting.findIndex((e) => e.id === entry.id);
           if (position < 0)
             throw new Error(`Build queue ownership lost: ${entry.id}`);
-          // An orphan blocks every admission until a person confirms its
-          // workload stopped, so waiting out the deadline cannot help.
+          // An orphan blocks every admission until its workload is confirmed
+          // stopped, so waiting out the deadline cannot help. BYT-249: the
+          // orphans of finished sessions are checked outside this gate.
           const orphans = runningEntries.filter((e) => !ownerAlive(e));
-          if (orphans.length) throw new Error(orphanedMessage(orphans, root));
+          if (orphans.length)
+            return {
+              admitted: false,
+              progressed: false,
+              place: "",
+              message: "",
+              orphans,
+            };
           const progressed =
             position < lastPosition ||
             [...seenRunning].some(
@@ -523,6 +538,15 @@ export async function acquireBuildSlot(
         },
         signal,
       );
+      if ("orphans" in result && result.orphans) {
+        const outcome = await releaseFinishedOrphans(root, result.orphans);
+        if (outcome.released.length)
+          process.stdout.write(outcome.released.join("\n") + "\n");
+        if (outcome.kept.length)
+          throw new Error(orphanedMessage(outcome.kept, root));
+        deadline = Date.now() + waitMs;
+        continue;
+      }
       if (result.message !== announced) {
         process.stdout.write(result.message + "\n");
         announced = result.message;
@@ -777,13 +801,147 @@ export async function queueBypasses(
       a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id),
   );
 }
-function orphanedMessage(orphans: QueueEntry[], root: string): string {
+/** A dead owner's entry that was not released automatically, and why. */
+export type KeptOrphan = QueueEntry & { why?: string };
+export interface OrphanRelease {
+  /** One line per released entry: what was removed, and from where. */
+  released: string[];
+  kept: KeptOrphan[];
+}
+export interface OrphanReleaseOptions {
+  /** `heavy` for validation turns; command slots otherwise. */
+  lane?: "heavy";
+  /** Whether the entry's owner and every process it started are gone. */
+  stopped?: (entry: QueueEntry) => Promise<boolean>;
+}
+
+/**
+ * BYT-249: no process can still run for an entry whose owner PID is dead
+ * when no process descends from it (Windows keeps a dead parent's PID on its
+ * children; POSIX commands run in their own process group, found through it)
+ * and, on Linux, no process works inside the entry's directory. A snapshot
+ * that can't be read confirms nothing.
+ */
+export async function workloadStopped(
+  entry: Pick<QueueEntry, "pid" | "cwd">,
+  snapshot: () => Promise<ProcessEntry[]> = processSnapshot,
+  cwds: () => Promise<Map<number, string>> = processWorkingDirectories,
+): Promise<boolean> {
+  let processes: ProcessEntry[];
+  let directories: Map<number, string>;
+  try {
+    [processes, directories] = await Promise.all([snapshot(), cwds()]);
+  } catch {
+    return false;
+  }
+  // processTree starts from a live root or its group; a dead root's children
+  // still name it as their parent.
+  const descendants = [
+    ...processTree(entry.pid, processes),
+    ...processes.filter((item) => item.ppid === entry.pid),
+  ].filter((item) => item.pid !== process.pid);
+  if (descendants.length) return false;
+  const inside = (path: string) =>
+    path === entry.cwd ||
+    path.startsWith(entry.cwd.replace(/[\\/]+$/, "") + sep);
+  for (const [pid, cwd] of directories)
+    if (pid !== process.pid && inside(cwd)) return false;
+  return true;
+}
+
+/**
+ * BYT-249: releases the running entries of dead owners whose session record
+ * here is finished (succeeded, no changes, abandoned), once their whole
+ * workload is confirmed stopped, as `queue recover --confirmed-stopped` does
+ * after a person checked. An unfinished session's entry, or one whose
+ * processes may still run, is kept with the reason.
+ */
+export async function releaseFinishedOrphans(
+  root: string,
+  orphans: QueueEntry[],
+  options: OrphanReleaseOptions = {},
+): Promise<OrphanRelease> {
+  const plain = stripVTControlCharacters;
+  const dir = options.lane ?? "entries";
+  const outcome: OrphanRelease = { released: [], kept: [] };
+  for (const orphan of orphans) {
+    if (ownerAlive(orphan)) continue;
+    const owner = await describeLockOwner(orphan.sessionId);
+    // The queue is shared by every runtime home on this computer, so a
+    // session with no record here may be another runtime's: it is kept.
+    if (!owner.session || !owner.finished) {
+      outcome.kept.push({
+        ...orphan,
+        why: owner.session
+          ? `its session is unfinished (${owner.label}); resume or abandon it first`
+          : "its session has no record in this runtime",
+      });
+      continue;
+    }
+    if (!(await (options.stopped ?? workloadStopped)(orphan))) {
+      outcome.kept.push({
+        ...orphan,
+        why: "a process it started may still be running",
+      });
+      continue;
+    }
+    const removed = await gate(root, async () => {
+      const current = (await queueEntries(root, dir)).find(
+        (e) => e.id === orphan.id,
+      );
+      if (
+        !current ||
+        current.pid !== orphan.pid ||
+        current.hostname !== orphan.hostname ||
+        ownerAlive(current)
+      )
+        return false;
+      await unlink(entryPath(root, current.id, dir));
+      return true;
+    });
+    if (removed)
+      outcome.released.push(
+        `Released build queue ${dir === "heavy" ? "validation turn" : "entry"} ${orphan.id} (${plain(orphan.label)}; session ${plain(orphan.sessionId)}, ${owner.label}; dead pid ${orphan.pid}): its session is finished and no process it started is still running. Queue: ${root}`,
+      );
+  }
+  return outcome;
+}
+
+/**
+ * BYT-249: releases every entry (slots and validation turns) of a dead owner
+ * whose session is finished, limited to `sessionId` when given. Used after
+ * `abandon --cancelled` so a cancelled ticket's leftovers block nobody.
+ */
+export async function releaseFinishedSessionEntries(
+  sessionId?: string,
+  options: Pick<OrphanReleaseOptions, "stopped"> = {},
+): Promise<OrphanRelease> {
+  const root = queueRoot();
+  const outcome: OrphanRelease = { released: [], kept: [] };
+  for (const lane of ["entries", "heavy"] as const) {
+    const dead = (await queueEntries(root, lane)).filter(
+      (e) =>
+        !ownerAlive(e) &&
+        (sessionId === undefined || e.sessionId === sessionId),
+    );
+    if (!dead.length) continue;
+    const result = await releaseFinishedOrphans(root, dead, {
+      ...options,
+      ...(lane === "heavy" ? { lane } : {}),
+    });
+    outcome.released.push(...result.released);
+    outcome.kept.push(...result.kept);
+  }
+  return outcome;
+}
+
+function orphanedMessage(orphans: KeptOrphan[], root: string): string {
   const plain = stripVTControlCharacters;
   return [
     `Build queue blocked: ${orphans.length === 1 ? "the owner of this running entry exited. Its" : "the owners of these running entries exited. Their"} build/test commands may still be running, so no new command can start until recovery.`,
     ...orphans.map(
       (e) =>
-        `  ${e.id}: ${plain(e.label)}; session ${plain(e.sessionId)}; pid ${e.pid}; ${plain(e.cwd)}`,
+        `  ${e.id}: ${plain(e.label)}; session ${plain(e.sessionId)}; pid ${e.pid}; ${plain(e.cwd)}${e.why ? ` (not released automatically: ${e.why})` : ""}`,
     ),
     "To recover:",
     "  1. Confirm in the OS process tools (for example ps or Task Manager) that the original CLI and all its descendants stopped. Never kill an unrelated or reused PID.",

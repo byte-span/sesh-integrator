@@ -28,6 +28,7 @@ import { queueCommand } from "./build-queue.js";
 import { adoptCommand, parseAdoptOptions } from "./adopt.js";
 import { readFile } from "node:fs/promises";
 import { statusCommand } from "./status.js";
+import { readSession } from "./runtime.js";
 import { reconcileCommand } from "./reconcile.js";
 import { benchmarkCommand } from "./benchmark.js";
 import { finishPerformance, startPerformance } from "./performance.js";
@@ -60,7 +61,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // including relayed child output, goes to stderr.
   const json =
     command === "policy" ||
-    ((command === "begin" || command === "status" || command === "adopt") &&
+    ((command === "begin" ||
+      command === "status" ||
+      command === "adopt" ||
+      command === "resume") &&
       rawArgs.includes("--json"));
   // `--progress-json` streams progress events as JSON lines on stdout while
   // validate, integrate or resume runs; human output goes to stderr.
@@ -337,10 +341,25 @@ async function dispatch(
         const remaining = [...args];
         if (acceptStagedResolution)
           remaining.splice(remaining.indexOf("--accept-staged-resolution"), 1);
-        await resumeCommand(
-          parseSessionOption(remaining),
-          acceptStagedResolution,
-        );
+        const sessionId = parseSessionOption(remaining);
+        try {
+          const resumed = await resumeCommand(
+            sessionId,
+            acceptStagedResolution,
+          );
+          if (json) document = sessionStatusDocument(resumed);
+        } catch (error) {
+          // A failed resume of a named session still reports its record,
+          // such as a rebuilt local target snapshot, with the error.
+          const failed =
+            json && sessionId ? await readSession(sessionId) : undefined;
+          if (failed && error && typeof error === "object")
+            (error as { document?: unknown }).document = {
+              ...sessionStatusDocument(failed),
+              error: errorDocument(error, "resume_failed").error,
+            };
+          throw error;
+        }
         break;
       }
       case "queue":
@@ -682,7 +701,7 @@ Usage:
   seshx commit --message "..." [--session <session-id>]
   seshx validate [--session <session-id>] [--progress-json]
   seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--progress-json]
-  seshx resume [--session <session-id>] [--accept-staged-resolution] [--progress-json]
+  seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]
   seshx guidance cloud-sandbox
@@ -700,6 +719,7 @@ Usage:
   seshx sessions idle --repo <path>
   seshx abandon --session <session-id> --reason "..." [--include-unsaved]
   seshx abandon --session <session-id> --superseded-by <session-id> [--reason "..."] [--include-unsaved]
+  seshx abandon --session <session-id> --cancelled --reason "..."
   seshx abandon --all [--repo <path>] [--idle-days <n>] [--bucket <list>] [--include-unsaved] [--apply --reason "..."]
   seshx restore --session <session-id>
   seshx incident <ticket-id>

@@ -575,6 +575,8 @@ export const RESTORABLE_STATUSES: readonly SessionStatus[] = [
   "active",
   "needs_review",
   "validation_pending",
+  // BYT-260: a cancelled session can be closed from promotion_pending.
+  "promotion_pending",
 ];
 
 /**

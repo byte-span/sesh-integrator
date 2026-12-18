@@ -243,6 +243,21 @@ export interface CoordinatorIdentity {
   cliPath: string;
 }
 
+/** A failed remote replay that resume rebuilt on a newer remote target. */
+export interface RemoteRecoveryRefresh {
+  /** Remote target commit the failed replay merged. */
+  fromCommit: string;
+  /** Newer remote target commit, descended from `fromCommit`. */
+  toCommit: string;
+  refreshedAt: string;
+  /** Worktree still holding the failed replay's uncommitted merge. */
+  preservedWorktree: string;
+  /** Worktree holding the rebuilt replay. */
+  worktree: string;
+  /** The validation failure of the preserved replay, when recorded. */
+  validationFailure?: ValidationFailureRecord;
+}
+
 export interface LocalTargetRecovery {
   baseCommit: string;
   targetCommit: string;
@@ -250,6 +265,18 @@ export interface LocalTargetRecovery {
   worktree: string;
   resolvedCommit?: string;
   resultCommit?: string;
+  /**
+   * Set when `resume` rebuilt this attempt because the local target advanced
+   * past a snapshot that had failed validation: the target commit that stale
+   * snapshot merged, the target commit this attempt merges, and when.
+   */
+  rebuild?: LocalTargetRebuild;
+}
+
+export interface LocalTargetRebuild {
+  previousTargetCommit: string;
+  targetCommit: string;
+  rebuiltAt: string;
 }
 
 /**
@@ -399,6 +426,11 @@ export interface Session {
   remoteRecoveryWorktree?: string;
   remoteRecoveryBaseline?: string;
   remoteRecoveryAttempts?: number;
+  /**
+   * Failed remote replays rebuilt on a newer remote target by resume, oldest
+   * first. Refreshes do not count as remote recovery attempts.
+   */
+  remoteRecoveryRefreshHistory?: RemoteRecoveryRefresh[];
   recoveryPhase?:
     | "merge"
     | "post_integration"

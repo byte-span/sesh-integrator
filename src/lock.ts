@@ -15,8 +15,15 @@ import {
   unmergedFiles,
 } from "./git.js";
 import { run } from "./process.js";
-import { isNodeError, runtimePaths } from "./runtime.js";
-import type { LockMetadata } from "./types.js";
+import { terminalStatuses } from "./coordinator.js";
+import {
+  inspectLeftoverMerge,
+  saveAndAbortMerge,
+  savedMergeLine,
+  type SavedMerge,
+} from "./stale-merge.js";
+import { isNodeError, readSession, runtimePaths } from "./runtime.js";
+import type { LockMetadata, Session } from "./types.js";
 
 export interface LockHandle {
   path: string;
@@ -84,12 +91,17 @@ export async function acquireRepoLock(
       );
     }
     const owner = await readLockMetadata(lockPath);
+    const dead =
+      !!owner && owner.hostname === hostname() && !isProcessAlive(owner.pid);
+    const ownerSession = dead ? await describeLockOwner(owner.sessionId) : null;
     const ownerDescription = owner
-      ? `${owner.sessionId} (pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt})`
+      ? `${owner.sessionId}${ownerSession ? ` (${ownerSession.label})` : ""} (pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt})`
       : "unknown owner (metadata missing or invalid)";
     if (ownerDescription !== announcedOwner) {
       process.stdout.write(
-        `Repository lock is owned by ${ownerDescription}; waiting...\n`,
+        dead
+          ? `Repository lock is owned by ${ownerDescription}, whose process is no longer running; checking whether it is stale...\n`
+          : `Repository lock is owned by ${ownerDescription}; waiting...\n`,
       );
       announcedOwner = ownerDescription;
     }
@@ -100,7 +112,7 @@ export async function acquireRepoLock(
       if (decision === "hold") deadline = Date.now() + waitMs;
     }
 
-    if (owner && owner.hostname === hostname() && !isProcessAlive(owner.pid)) {
+    if (owner && dead && ownerSession) {
       // The owner may have released the lock and exited after its record was
       // read: only a record still in place belongs to a dead owner.
       const current = await readLockMetadata(lockPath);
@@ -133,14 +145,37 @@ export async function acquireRepoLock(
         announcedOwner = "";
         continue;
       }
-      if (!recovery.safe) {
-        throw new Error(
-          `Stale lock for ${owner.sessionId} has a dead PID, but it was not removed: ${recovery.reason}. ` +
-            `Inspect ${integrationWorktree} and ${lockPath} manually.`,
+      const stale = `Stale lock for ${owner.sessionId} (${ownerSession.label}) has a dead PID ${owner.pid} on ${owner.hostname}`;
+      // BYT-240: a finished or missing owner session never comes back to
+      // release its lock. With nothing in the integration worktree, the lock
+      // guards no work and is reclaimed; BYT-249: a clean merge it left is
+      // saved and aborted first. Otherwise the exact recovery is named.
+      if (ownerSession.finished && owner.sessionId !== sessionId) {
+        process.stdout.write(
+          (
+            await reclaimFinishedOwnerLock(
+              lockPath,
+              owner,
+              ownerSession,
+              integrationWorktree,
+            )
+          ).join("\n") + "\n",
         );
+        announcedOwner = "";
+        continue;
       }
+      if (owner.sessionId === sessionId)
+        throw new Error(
+          `${stale}, but it was not removed: ${recovery.safe ? "its integration worktree is clean" : recovery.reason} in ${integrationWorktree}. Inspect ${integrationWorktree} and ${lockPath} manually.`,
+        );
+      const ticket = ownerSession.ticket
+        ? `ticket ${ownerSession.ticket}`
+        : "its ticket";
       throw new Error(
-        `Stale lock for ${owner.sessionId} has a dead PID and a clean integration worktree, but was not removed automatically: ${lockPath}. Inspect the lock and preserved session before removing it manually; concurrent stale-lock reclamation is unsafe.`,
+        `${stale}, but it was not removed: ${recovery.safe ? "its unfinished session may still need the lock" : `${recovery.reason} in ${integrationWorktree}`}.\n` +
+          `Fix: Run seshx resume --session ${owner.sessionId} so the owning session reclaims its own lock, then retry. ` +
+          `If ${ticket} was cancelled, run seshx abandon --session ${owner.sessionId} --cancelled --reason "${ticket} was cancelled" instead, then retry. ` +
+          `Do not delete ${lockPath} or abort the merge by hand while that session is unfinished.`,
       );
     }
 
@@ -282,13 +317,111 @@ async function staleMergeMismatches(
 }
 
 /**
+ * BYT-240, BYT-249: reclaims the lock of a dead owner whose session is
+ * finished (or has no record). The caller has checked both. A clean
+ * integration worktree just releases the lock. An unfinished merge there is
+ * saved and aborted under the reclaim lock when nothing can be lost and no
+ * unfinished session may resume it (stale-merge.ts); anything else throws
+ * with the exact manual recovery. Returns the lines reporting what was done.
+ */
+export async function reclaimFinishedOwnerLock(
+  lockPath: string,
+  owner: LockMetadata,
+  ownerSession: LockOwnerSession,
+  integrationWorktree: string,
+  /**
+   * BYT-260: more cleanup that needs integrations kept out, run under the
+   * reclaim lock after any leftover merge is saved and aborted and before the
+   * dead lock is removed. Returns its report lines.
+   */
+  underLock?: () => Promise<string[]>,
+): Promise<string[]> {
+  const stale = `Stale lock for ${owner.sessionId} (${ownerSession.label}) has a dead PID ${owner.pid} on ${owner.hostname}`;
+  const removed = `Removed stale lock ${lockPath} of ${owner.sessionId} (${ownerSession.label}; dead pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt})`;
+  const recovery = await inspectStaleLock(integrationWorktree);
+  const extra: string[] = [];
+  if (recovery.safe) {
+    await reclaimDeadLock(lockPath, owner, async () => {
+      if (underLock) extra.push(...(await underLock()));
+    });
+    return [
+      ...extra,
+      `${removed}: ${recovery.reason === "clean" ? "its integration worktree is clean" : recovery.reason}.`,
+    ];
+  }
+  const untouched =
+    `Its session ${ownerSession.session ? `is ${ownerSession.session.status}` : "has no record"}, so resume cannot reclaim the lock; ` +
+    `${ownerSession.session ? `its branch ${ownerSession.session.branch} and commits are untouched` : "no session work is recorded for it"}.\n`;
+  if (!recovery.merge)
+    throw new Error(
+      `${stale}, but it was not removed: ${recovery.reason} in ${integrationWorktree}. ${untouched}` +
+        `Fix: Run git -C "${integrationWorktree}" status, keep or discard what that session left there, then retry; the stale lock is removed automatically once the worktree is clean.`,
+    );
+  const merge = await inspectLeftoverMerge(integrationWorktree);
+  if (merge.blockers.length)
+    throw new Error(
+      `${stale}, but it was not removed: an unfinished Git merge exists in ${integrationWorktree} and was kept, because ${merge.blockers.join("; ")}. ${untouched}` +
+        `Fix: Run git -C "${integrationWorktree}" merge --abort (it discards only that unfinished integration merge), then retry; the stale lock is then removed automatically.`,
+    );
+  let saved: SavedMerge | undefined;
+  await reclaimDeadLock(lockPath, owner, async () => {
+    saved = await saveAndAbortMerge(integrationWorktree, merge, {
+      sessionId: owner.sessionId,
+      pid: owner.pid,
+      lockPath,
+    });
+    if (underLock) extra.push(...(await underLock()));
+  });
+  return [
+    savedMergeLine(integrationWorktree, saved!),
+    ...extra,
+    `${removed}: it left that merge behind and never comes back to finish it.`,
+  ];
+}
+
+/**
+ * BYT-260: why `reclaimFinishedOwnerLock` would keep the dead lock of
+ * `closingSessionId` once that session is closed, with one safe fix; undefined
+ * when the lock would be released. Checked before the session is closed, so a
+ * cancelled session is refused instead of closed with its lock kept.
+ */
+export async function finishedOwnerLockBlocker(
+  integrationWorktree: string,
+  closingSessionId: string,
+): Promise<{ reason: string; fix: string } | undefined> {
+  const recovery = await inspectStaleLock(integrationWorktree);
+  if (recovery.safe) return undefined;
+  if (!recovery.merge)
+    return {
+      reason: `the shared integration worktree ${integrationWorktree} is dirty, so its repository lock could not be released`,
+      fix: `Run git -C "${integrationWorktree}" status, keep or discard what is left there, then rerun this command.`,
+    };
+  const merge = await inspectLeftoverMerge(
+    integrationWorktree,
+    closingSessionId,
+  );
+  if (!merge.blockers.length) return undefined;
+  return {
+    reason: `the shared integration worktree ${integrationWorktree} holds an unfinished Git merge that cannot be saved and aborted automatically, because ${merge.blockers.join("; ")}`,
+    fix: merge.blockers.some((blocker) =>
+      blocker.includes("unfinished session"),
+    )
+      ? "Finish or resume the unfinished session named above first, then rerun this command."
+      : `Run git -C "${integrationWorktree}" merge --abort (it discards only that unfinished integration merge), then rerun this command.`,
+  };
+}
+
+/**
  * Removes a dead owner's file lock. A separate exclusive reclaim lock keeps
  * two reclaimers from both deleting: under it the record is re-read and must
  * still be the same dead owner, and only reclaimers remove another's lock.
+ * `beforeUnlink` runs under the reclaim lock once the owner is verified,
+ * while its lock still keeps every integration out.
  */
 async function reclaimDeadLock(
   lockPath: string,
   owner: LockMetadata,
+  beforeUnlink?: () => Promise<void>,
 ): Promise<void> {
   const reclaimPath = `${lockPath}.reclaim`;
   const reclaim = await tryFileLock(reclaimPath, {
@@ -314,13 +447,47 @@ async function reclaimDeadLock(
         throw new Error(
           `Stale lock ${lockPath} changed or is not a dead owner's file lock; it was not removed. Inspect it manually.`,
         );
+      await beforeUnlink?.();
       await unlink(lockPath);
     },
     () => releaseFileLock(reclaim),
   );
 }
 
-function isProcessAlive(pid: number): boolean {
+export interface LockOwnerSession {
+  /** The owner's session record; absent when none is stored. */
+  session?: Session;
+  /** The ticket its summary starts with (`BYT-218: ...`), when it names one. */
+  ticket: string | null;
+  /** Finished (succeeded, no changes, abandoned) or without a record: it never releases the lock itself. */
+  finished: boolean;
+  /** "ticket BYT-218, session abandoned", for messages. */
+  label: string;
+}
+
+const TICKET = /^\s*\[?([A-Z][A-Z0-9]{0,15}-\d{1,9})\b/;
+
+/** BYT-240: the session behind a dead lock owner, named in stale lock messages. */
+export async function describeLockOwner(
+  sessionId: string,
+): Promise<LockOwnerSession> {
+  const session = /^[\w.-]{1,128}$/.test(sessionId)
+    ? await readSession(sessionId).catch(() => undefined)
+    : undefined;
+  const ticket = session
+    ? (TICKET.exec(session.taskSummary ?? "")?.[1] ?? null)
+    : null;
+  const state = session ? `session ${session.status}` : "no session record";
+  return {
+    ...(session ? { session } : {}),
+    ticket,
+    finished: !session || terminalStatuses.includes(session.status),
+    label: ticket ? `ticket ${ticket}, ${state}` : state,
+  };
+}
+
+/** Whether a local PID runs. Windows and POSIX both report ESRCH for a gone process; EPERM means it runs as another user. */
+export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

@@ -61,6 +61,7 @@ import {
   LockWaitStopped,
   releaseRepoLock,
   type LockHandle,
+  type StaleMergeExpectation,
 } from "./lock.js";
 import {
   batchLockWatcher,
@@ -1602,6 +1603,7 @@ export async function resumeCommand(
       (await worktreePaths(repository.path)).worktrees,
       session.repositoryId,
     );
+  const staleMerge = await resumeStaleMergeExpectation(repository, session);
   session.waitingForLock = true;
   await writeSession(session);
   let lock: LockHandle | undefined;
@@ -1611,22 +1613,13 @@ export async function resumeCommand(
         session.repositoryId,
         session.id,
         config.lockWaitSeconds,
-        integrationWorktree,
+        // A dead owner's lock is judged by the merge in the session's own
+        // recovery worktree; the shared integration worktree may hold another
+        // session's unfinished merge, which this never touches.
+        staleMerge?.worktree ?? integrationWorktree,
         false,
         undefined,
-        // A run stopped mid local-target recovery leaves its own lock over the
-        // unfinished merge; reclaim it only when that merge is the recorded one.
-        session.recoveryPhase === "local_target" &&
-          session.localTargetRecovery &&
-          !session.localTargetRecovery.resultCommit
-          ? {
-              staleMerge: {
-                worktree: session.localTargetRecovery.worktree,
-                head: session.localTargetRecovery.baseCommit,
-                mergeHead: session.localTargetRecovery.targetCommit,
-              },
-            }
-          : {},
+        staleMerge ? { staleMerge } : {},
       ),
     );
     assertRepositoryEnabled(await readConfig(), repository.gitCommonDir);
@@ -2704,6 +2697,44 @@ async function recoverMovedRemoteTarget(
   await validateRemoteRecoveryAndContinue(repository, session, worktree);
 }
 
+/**
+ * The unfinished merge a run of this session may have left under its own
+ * lock when it stopped, so resume can reclaim that lock only over exactly
+ * this merge: mid local-target recovery, or mid remote-target replay (where
+ * the local target may already hold a result).
+ */
+async function resumeStaleMergeExpectation(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<StaleMergeExpectation | undefined> {
+  if (
+    session.recoveryPhase === "local_target" &&
+    session.localTargetRecovery &&
+    !session.localTargetRecovery.resultCommit
+  )
+    return {
+      worktree: session.localTargetRecovery.worktree,
+      head: session.localTargetRecovery.baseCommit,
+      mergeHead: session.localTargetRecovery.targetCommit,
+    };
+  if (
+    session.recoveryPhase === "remote_promotion" &&
+    session.conflictIntegrationHead &&
+    session.remoteRecoveryCommit
+  )
+    return {
+      worktree:
+        session.remoteRecoveryWorktree ??
+        join(
+          (await worktreePaths(repository.path)).worktrees,
+          session.repositoryId,
+        ),
+      head: session.conflictIntegrationHead,
+      mergeHead: session.remoteRecoveryCommit,
+    };
+  return undefined;
+}
+
 async function resumeRemotePromotion(
   repository: RepositoryConfig,
   session: Session,
@@ -2730,8 +2761,102 @@ async function resumeRemotePromotion(
       `Resolve and stage all conflicts before resume: ${remaining.join(", ")}`,
     );
   }
-  await validateRemoteRecoveryAndContinue(repository, session, worktree);
+  const replay = await refreshFailedRemoteReplay(repository, session, worktree);
+  await validateRemoteRecoveryAndContinue(repository, session, replay);
   await completePullRequestPromotion(repository, session);
+}
+
+/**
+ * A preserved remote replay whose validation failed is revalidated unchanged
+ * only while the remote target still points at the commit it merged. When the
+ * target moved on (often with the fix for that failure), the replay is rebuilt
+ * on the newer target in a new session-owned worktree. The failed merge stays
+ * untouched in its worktree and in the session's refresh history, and the
+ * refresh never counts as one of the automatic remote recovery attempts.
+ */
+async function refreshFailedRemoteReplay(
+  repository: RepositoryConfig,
+  session: Session,
+  worktree: string,
+): Promise<string> {
+  const promotion = pullRequestPromotion(repository);
+  const previous = session.remoteRecoveryCommit;
+  const head = session.conflictIntegrationHead;
+  if (
+    !session.validationFailure ||
+    !promotion ||
+    promotion.mode !== "shared-target" ||
+    !previous ||
+    !head
+  )
+    return worktree;
+  const branch = targetBranch(repository);
+  const label = `${promotion.remote}/${branch}`;
+  const fetched = await run(
+    "git",
+    ["fetch", "--no-tags", promotion.remote, `refs/heads/${branch}`],
+    { cwd: repository.path },
+  );
+  if (fetched.code !== 0) {
+    process.stderr.write(
+      `Warning (resume): could not fetch ${label} to check for a newer target; revalidating the preserved replay of ${previous}: ${(fetched.stderr || fetched.stdout).trim()}\n`,
+    );
+    return worktree;
+  }
+  const current = await git(["rev-parse", "FETCH_HEAD"], repository.path);
+  if (current === previous) return worktree;
+  const preserved = `The failed replay of ${previous} is preserved in ${worktree}`;
+  if (
+    (
+      await run("git", ["merge-base", "--is-ancestor", previous, current], {
+        cwd: repository.path,
+      })
+    ).code !== 0
+  )
+    throw new Error(
+      `Remote ${label} moved to ${current}, which does not descend from the failed replay's target ${previous}. Refusing to refresh the replay because rewritten history needs manual inspection; no force push was attempted. ${preserved}`,
+    );
+  const path = join(
+    (await worktreePaths(repository.path)).recoveryWorktrees,
+    session.id,
+    `remote-${Date.now()}-refresh-${(session.remoteRecoveryRefreshHistory?.length ?? 0) + 1}`,
+  );
+  await mkdir(dirname(path), { recursive: true });
+  await git(["worktree", "add", "--detach", path, head], repository.path);
+  const merge = await run("git", ["merge", "--no-ff", "--no-commit", current], {
+    cwd: path,
+  });
+  const conflicted = merge.code === 0 ? [] : await unmergedFiles(path);
+  if (merge.code !== 0 && conflicted.length === 0)
+    throw new Error(
+      `Could not refresh the remote replay from ${previous} to ${current} in ${path}: ${(merge.stderr || merge.stdout).trim()}. ${preserved}`,
+    );
+  if (merge.code === 0 && !(await hasMergeInProgress(path)))
+    throw new Error(
+      `Remote ${label} at ${current} already contains the validated commit ${head}; refusing to refresh the replay from ${previous}. ${preserved}`,
+    );
+  (session.remoteRecoveryRefreshHistory ??= []).push({
+    fromCommit: previous,
+    toCommit: current,
+    refreshedAt: new Date().toISOString(),
+    preservedWorktree: worktree,
+    worktree: path,
+    validationFailure: session.validationFailure,
+  });
+  session.remoteRecoveryWorktree = path;
+  session.integrationWorktreePath = path;
+  session.integrationWorktreeDetached = true;
+  session.remoteRecoveryCommit = current;
+  delete session.validationFailure;
+  await writeSession(session);
+  process.stdout.write(
+    `Refreshed the remote replay of ${session.id} from ${previous} to ${current} (${label} moved on after validation failed). ${preserved}; the rebuilt replay in ${path} runs full validation.\n`,
+  );
+  if (conflicted.length > 0)
+    throw new Error(
+      `Refreshed remote replay from ${previous} to ${current} conflicts: ${conflicted.join(", ")}. Resolve and stage files in ${path}, then run seshx resume from ${session.worktreePath}. ${preserved}`,
+    );
+  return path;
 }
 
 async function validateRemoteRecoveryAndContinue(
@@ -2754,6 +2879,7 @@ async function validateRemoteRecoveryAndContinue(
     },
   );
   recordValidationReruns(session, result.reruns);
+  delete session.validationFailure;
   await assertNoUnstagedChanges(session, worktree);
   await preflightCommitSigning(
     repository,
@@ -3240,6 +3366,32 @@ async function reconcileLocalTarget(
       state = undefined;
     }
   }
+  // A snapshot that failed validation is replayed unchanged while the target
+  // stays put. When the target has advanced (for example with a fix for a
+  // file this session never changed), rebuild from the current target instead
+  // of failing the same way on every resume. An explicitly staged correction
+  // keeps today's behaviour.
+  let rebuildFrom: string | undefined;
+  if (
+    state &&
+    !acceptStagedResolution &&
+    state.resolvedCommit &&
+    !state.resultCommit &&
+    session.validationFailure
+  ) {
+    const advanced = await localTargetAdvance(repository, session, state);
+    if (advanced) {
+      process.stdout.write(
+        `${session.targetBranch} advanced from ${state.targetCommit} to ${advanced} since ${session.id}'s recovery snapshot failed validation; rebuilding the reconciliation from ${advanced} with full validation. The stale snapshot stays in local target recovery history and ${state.worktree} is preserved.\n`,
+      );
+      session.integratedCommit = state.baseCommit;
+      session.targetCommitBeforeIntegration = state.targetCommit;
+      session.awaitingConflictResolution = false;
+      delete session.validationFailure;
+      rebuildFrom = state.targetCommit;
+      state = undefined;
+    }
+  }
   if (!state) {
     const target = await refCommit(
       repository.path,
@@ -3278,6 +3430,15 @@ async function reconcileLocalTarget(
       targetCommit: target,
       stagingBefore: staging,
       worktree,
+      ...(rebuildFrom
+        ? {
+            rebuild: {
+              previousTargetCommit: rebuildFrom,
+              targetCommit: target,
+              rebuiltAt: new Date().toISOString(),
+            },
+          }
+        : {}),
     };
     session.localTargetRecovery = state;
     session.recoveryPhase = "local_target";
@@ -3438,8 +3599,11 @@ async function reconcileLocalTarget(
       );
       await snapshotRecoveryState(repository, session, worktree);
       await writeSession(session);
+      const rebuilt = state.rebuild
+        ? `Rebuilding onto ${session.targetBranch} at ${state.rebuild.targetCommit} conflicts in ${conflicts.join(", ")}; the previous snapshot's worktree is preserved. `
+        : "";
       throw new Error(
-        `Resolve and stage local target conflicts in ${worktree} using ${session.conflictPromptPath}, then run seshx resume. Do not commit.`,
+        `${rebuilt}Resolve and stage local target conflicts in ${worktree} using ${session.conflictPromptPath}, then run seshx resume. Do not commit.`,
       );
     }
     await assertNoUnstagedChanges(session, worktree);
@@ -3552,6 +3716,32 @@ async function localTargetStagingMove(
   throw new Error(
     `Staging ${repository.integrationBranch} ${staging ? `moved to ${staging}, which no longer contains` : "is missing; it no longer contains"} local target recovery baseline ${state.stagingBefore}, and target ${session.targetBranch}${target ? ` at ${target}` : ""} does not contain validated result ${state.baseCommit}${state.resultCommit ? ` or recovery result ${state.resultCommit}` : ""}. Manual ancestry review required; all recovery inputs retained.`,
   );
+}
+
+/**
+ * Returns the current local target commit when it is a strict descendant of
+ * the target commit the recorded snapshot merged; otherwise undefined, so an
+ * unchanged or rewritten target keeps today's behaviour.
+ */
+async function localTargetAdvance(
+  repository: RepositoryConfig,
+  session: Session,
+  state: LocalTargetRecovery,
+): Promise<string | undefined> {
+  const target = await refCommit(
+    repository.path,
+    `refs/heads/${session.targetBranch}`,
+  );
+  if (!target || target === state.targetCommit) return undefined;
+  const descends =
+    (
+      await run(
+        "git",
+        ["merge-base", "--is-ancestor", state.targetCommit, target],
+        { cwd: repository.path },
+      )
+    ).code === 0;
+  return descends ? target : undefined;
 }
 
 /**
