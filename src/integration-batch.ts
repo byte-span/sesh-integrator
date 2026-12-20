@@ -91,7 +91,19 @@ export interface BatchRequest {
    * an incident may run a read-only investigation with the session's harness.
    */
   deferredIncidents: DeferredIncident[];
+  /**
+   * `integrate --batch-with`: sessions started together with the leader that
+   * belong in its batch. The leader waits, bounded, until each still pending
+   * one waits for the lock, and its cap grows to hold them all.
+   */
+  batchWith?: string[];
+  /** Overrides how long the leader waits for `batchWith` sessions (tests). */
+  batchWithWaitMs?: number;
 }
+
+/** How long a leader waits for its `--batch-with` sessions to start waiting. */
+export const BATCH_WITH_WAIT_MS = 120_000;
+const BATCH_WITH_POLL_MS = 250;
 
 export interface DeferredIncident {
   session: Session;
@@ -163,10 +175,16 @@ export async function integrateWaitingBatch(
   };
   if (!(await stagingCanAdvance(context))) return { kind: "none" };
 
+  const expected = await awaitBatchWith(context);
+  const cap = Math.min(64, Math.max(settings.maxSessions, expected.length + 1));
   const joinedAt = new Date().toISOString();
   const claimed: Session[] = [];
-  for (const candidate of await waitingCandidates(context)) {
-    if (claimed.length >= settings.maxSessions - 1) break;
+  // Named sessions are claimed first so the cap never leaves one of them out.
+  const candidates = (await waitingCandidates(context)).sort(
+    (a, b) => Number(expected.includes(b.id)) - Number(expected.includes(a.id)),
+  );
+  for (const candidate of candidates) {
+    if (claimed.length >= cap - 1) break;
     try {
       await request.ops.assertDependencies(candidate);
     } catch {
@@ -287,6 +305,67 @@ function claimable(context: BatchContext, session: Session): boolean {
     JSON.stringify(pullRequestPromotion(repository) ?? null) ===
       context.promotionKey
   );
+}
+
+/**
+ * `--batch-with`: waits until every named session of this repository that may
+ * still join is waiting for the lock, or until the bound passes, and returns the
+ * named session IDs. A named session that ended, was integrated, joined another
+ * batch or whose waiting process exited is not waited for.
+ */
+async function awaitBatchWith(context: BatchContext): Promise<string[]> {
+  const expected = [...new Set(context.batchWith ?? [])].filter(
+    (id) => id !== context.leader.id,
+  );
+  if (expected.length === 0) return [];
+  const deadline = Date.now() + (context.batchWithWaitMs ?? BATCH_WITH_WAIT_MS);
+  let announced = false;
+  for (;;) {
+    const sessions = await readSessions();
+    const pending = expected.filter((id) => {
+      const session = sessions.find((item) => item.id === id);
+      return !!session && mayStillJoin(context, session);
+    });
+    if (pending.length === 0) break;
+    if (Date.now() >= deadline) {
+      process.stdout.write(
+        `Integration batch ${context.id}: stopped waiting for ${pending.join(", ")} (--batch-with); continuing without them.\n`,
+      );
+      break;
+    }
+    if (!announced) {
+      process.stdout.write(
+        `Integration batch ${context.id}: waiting for ${pending.join(", ")} to join (--batch-with).\n`,
+      );
+      announced = true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, BATCH_WITH_POLL_MS));
+  }
+  return expected;
+}
+
+/** Not claimable yet, but its `integrate` may still start waiting for the lock. */
+function mayStillJoin(context: BatchContext, session: Session): boolean {
+  if (claimable(context, session)) return false;
+  if (session.repositoryId !== context.leader.repositoryId) return false;
+  if (session.status !== "active" && session.status !== "ready") return false;
+  if (
+    session.integratedCommit ||
+    session.recoveryPhase ||
+    session.awaitingConflictResolution ||
+    session.recoveryBundle ||
+    session.integrationWorktreePath
+  )
+    return false;
+  if (
+    session.integrationBatch &&
+    session.integrationBatch.outcome !== "released"
+  )
+    return false;
+  const waiter = session.integrationWait;
+  if (waiter && (waiter.hostname !== hostname() || !isProcessAlive(waiter.pid)))
+    return false;
+  return true;
 }
 
 async function waitingCandidates(context: BatchContext): Promise<Session[]> {

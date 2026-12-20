@@ -328,6 +328,7 @@ async function dispatch(
             options.rolloutDisposition,
             options.rolloutFollowUps,
             options.sessionId,
+            options.batchWith,
           );
           if (json) document = sessionStatusDocument(integrated);
         } catch (error) {
@@ -504,6 +505,7 @@ function parseOptions(
   sessionId?: string;
   rolloutDisposition?: RolloutDisposition;
   rolloutFollowUps: string[];
+  batchWith: string[];
   policyFile?: string;
   syncTarget: boolean;
 } {
@@ -517,6 +519,7 @@ function parseOptions(
   let sessionId: string | undefined;
   let rolloutDisposition: RolloutDisposition | undefined;
   const rolloutFollowUps: string[] = [];
+  const batchWith: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     const value = args[index + 1];
@@ -567,6 +570,11 @@ function parseOptions(
       if (!value.trim()) throw new Error("--follow-up must not be empty");
       rolloutFollowUps.push(value.trim());
       index += 1;
+    } else if (!allowDependencies && argument === "--batch-with" && value) {
+      if (!/^[\w-]{1,128}$/.test(value))
+        throw new CodedError("usage", "--batch-with needs a session ID");
+      batchWith.push(value);
+      index += 1;
     } else {
       throw new CodedError(
         "usage",
@@ -583,6 +591,7 @@ function parseOptions(
     ...(policyFile ? { policyFile } : {}),
     ...(harness ? { harness } : {}),
     rolloutFollowUps,
+    batchWith,
     ...(rolloutDisposition ? { rolloutDisposition } : {}),
     ...(sessionId ? { sessionId } : {}),
   };
@@ -727,7 +736,7 @@ Usage:
   seshx commit --message "..." [--session <session-id>]
   seshx validate [--session <session-id>] [--progress-json]
   seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
-  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--json] [--progress-json]
+  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--batch-with <session-id>]... [--json] [--progress-json]
   seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]

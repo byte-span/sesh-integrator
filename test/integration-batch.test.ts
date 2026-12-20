@@ -151,6 +151,60 @@ describe.sequential("integration batches", () => {
   );
 
   it(
+    "batches sessions started together with --batch-with, past maxSessions, in one validation",
+    async () => {
+      const fixture = await createFixture();
+      await updateConfig(fixture, (config) => {
+        config.repositories[0].integrationBatching = { maxSessions: 2 };
+      });
+      const names = ["group-a", "group-b", "group-c"];
+      const worktrees: string[] = [];
+      for (const name of names) {
+        const worktree = await addWorktree(fixture, name);
+        await runCliOk(fixture, worktree, ["begin", "--summary", name]);
+        commitFile(worktree, `${name}.txt`, `${name}\n`, name);
+        worktrees.push(worktree);
+      }
+      const ids = (await sessions(fixture)).map((session) => session.id);
+      // Started at once, with no lock holder: whichever takes the lock first
+      // waits for the others instead of integrating alone.
+      const results = await Promise.all(
+        worktrees.map((worktree, index) =>
+          runCli(fixture, worktree, [
+            "integrate",
+            "--summary",
+            `${names[index]} done`,
+            ...ids
+              .filter((id) => id !== ids[index])
+              .flatMap((id) => ["--batch-with", id]),
+          ]),
+        ),
+      );
+      for (const result of results)
+        expect(result.code, result.stdout + result.stderr).toBe(0);
+      const members = await sessions(fixture);
+      const batchId = members[0]!.integrationBatch?.id;
+      expect(batchId).toMatch(/^batch_/);
+      for (const member of members) {
+        expect(member.status).toBe("succeeded");
+        expect(member.integrationBatch).toMatchObject({
+          id: batchId,
+          outcome: "batched",
+        });
+      }
+      const runs = await validationRuns(fixture);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.files).toEqual([
+        "group-a.txt",
+        "group-b.txt",
+        "group-c.txt",
+        "shared.txt",
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
     "leaves a conflicting member out and integrates it alone through conflict resume",
     async () => {
       const fixture = await createFixture();
