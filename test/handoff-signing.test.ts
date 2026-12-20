@@ -287,22 +287,13 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(resumed.stderr).toContain("source branch advanced");
     const completed = (await sessions(fixture))[0]!;
     expect(completed.status).toBe("succeeded");
+    // The preserved merge still holds the shared staging checkout, so the
+    // promoted target is what carries the ready commit (BYT-314).
     expect(
-      git(
-        fixture.repo,
-        "merge-base",
-        "--is-ancestor",
-        readyCommit,
-        "sesh-integrator/integration",
-      ),
+      git(fixture.repo, "merge-base", "--is-ancestor", readyCommit, "main"),
     ).toBe("");
     expect(() =>
-      git(
-        fixture.repo,
-        "cat-file",
-        "-e",
-        "sesh-integrator/integration:later.txt",
-      ),
+      git(fixture.repo, "cat-file", "-e", "main:later.txt"),
     ).toThrow();
   });
 });

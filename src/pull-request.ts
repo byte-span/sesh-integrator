@@ -1,3 +1,4 @@
+import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
 import { run } from "./process.js";
 import { targetBranch } from "./promotion.js";
 import type { RepositoryConfig, Session } from "./types.js";
@@ -118,6 +119,19 @@ export async function promoteByPullRequest(
 
   const retryLimit = 3;
   for (;;) {
+    if (promotion.mode === "shared-target")
+      await assertDeliversOnlyOwnWork({
+        cwd: repository.path,
+        session,
+        tip: headCommit,
+        onTarget: [
+          remoteBase,
+          session.targetCommitBeforeIntegration,
+          session.remoteRecoveryCommit,
+          session.remoteRecoveryBaseline,
+        ],
+        action: `push to ${promotion.remote}/${head}`,
+      });
     const pushed = await run(
       "git",
       ["push", promotion.remote, `${headCommit}:refs/heads/${head}`],

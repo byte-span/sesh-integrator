@@ -451,10 +451,11 @@ describe.sequential("integration batches", () => {
         expect(member.promotedCommit).toBeUndefined();
         expect(member.integrationBatch.outcome).toBe("batched");
       }
-      // The validated batch stays staged; the dirty target never moved.
+      // The unpromoted batch stays off staging (BYT-314); the dirty target
+      // never moved.
       expect(
         git(fixture.repo, "rev-parse", "sesh-integrator/integration"),
-      ).toBe(staged);
+      ).toBe(before);
       expect(git(fixture.repo, "rev-parse", "main")).toBe(before);
       expect(git(fixture.repo, "status", "--porcelain")).toBe("M shared.txt");
 

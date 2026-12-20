@@ -256,6 +256,11 @@ Session start time is context, not precedence.
 The Codex CLI workflow is responsible for validating and creating a focused
 source-branch commit before invoking:
 
+Before committing or handing off, run
+`corepack pnpm exec prettier --write` on every changed `.ts`, `.md` and
+`.json` file, then `corepack pnpm run format:check`, and commit the result.
+Source validation runs `format:check`, so unformatted files block integration.
+
 ```bash
 seshx integrate --summary "<completion summary>" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <required action>"]...
 ```

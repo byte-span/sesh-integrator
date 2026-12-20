@@ -273,6 +273,9 @@ Before saying the task is complete:
    - confirm they belong to this task
    - confirm the branch is safe
    - stage only the intended task paths
+   - first run the repository's formatter on every changed file and its format
+     check (in sesh-integrator: `corepack pnpm exec prettier --write <files>`,
+     then `corepack pnpm run format:check`), so validation does not fail on style
    - create one focused commit through the controlled command so signing is
      preflighted immediately before Git creates the commit:
 

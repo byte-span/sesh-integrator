@@ -163,15 +163,39 @@ process.exit(result.status == null ? 1 : result.status);
           "replacement history",
         );
         git(fixture.repo, "update-ref", `refs/heads/${branch}`, replacement);
-        const refused = await runCli(fixture, worktree, ["resume"]);
-        expect(refused.code).toBe(1);
-        expect(refused.stderr).toContain(
-          mode === "rewritten-target"
-            ? "history was rewritten"
-            : "staging diverged",
+        if (mode === "rewritten-target") {
+          const refused = await runCli(fixture, worktree, ["resume"]);
+          expect(refused.code).toBe(1);
+          expect(refused.stderr).toContain("history was rewritten");
+          expect(git(fixture.repo, "rev-parse", branch)).toBe(replacement);
+          expect(await exists(validationLog)).toBe(false);
+          return;
+        }
+        // Rewritten staging is never merged in (BYT-314): the session is
+        // re-integrated onto the target alone and delivers only its work.
+        await runCliOk(fixture, worktree, ["resume"]);
+        const completed = (await sessions(fixture))[0]!;
+        expect(completed.status).toBe("succeeded");
+        expect(git(fixture.repo, "rev-parse", "main")).toBe(
+          completed.promotedCommit,
         );
-        expect(git(fixture.repo, "rev-parse", branch)).toBe(replacement);
-        expect(await exists(validationLog)).toBe(false);
+        for (const commit of [ready, moved4])
+          git(
+            fixture.repo,
+            "merge-base",
+            "--is-ancestor",
+            commit,
+            completed.promotedCommit,
+          );
+        expect(() =>
+          git(
+            fixture.repo,
+            "merge-base",
+            "--is-ancestor",
+            replacement,
+            completed.promotedCommit,
+          ),
+        ).toThrow();
         return;
       }
       const resumed = await runCliOk(fixture, worktree, ["resume"]);

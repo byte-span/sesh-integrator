@@ -155,8 +155,9 @@ describe.sequential("sesh-integrator repository workflow", () => {
     const pending = (await sessions(fixture))[0]!;
     expect(pending.status).toBe("promotion_pending");
     expect(git(fixture.repo, "rev-parse", "main")).toBe(originalMain);
+    // The unpromoted integration stays off staging (BYT-314).
     expect(git(fixture.repo, "rev-parse", "sesh-integrator/integration")).toBe(
-      pending.integratedCommit,
+      originalMain,
     );
     expect(await readFile(join(fixture.repo, "shared.txt"), "utf8")).toBe(
       "user change\n",
@@ -167,6 +168,9 @@ describe.sequential("sesh-integrator repository workflow", () => {
     const completed = (await sessions(fixture))[0]!;
     expect(completed.status).toBe("succeeded");
     expect(git(fixture.repo, "rev-parse", "main")).toBe(
+      completed.integratedCommit,
+    );
+    expect(git(fixture.repo, "rev-parse", "sesh-integrator/integration")).toBe(
       completed.integratedCommit,
     );
   });

@@ -31,8 +31,10 @@ interface CliResult {
 interface WaitingRecovery {
   worktree: string;
   recoveryWorktree: string;
-  /** The validated staging result the recovery started from. */
+  /** The validated result the recovery started from. */
   result: string;
+  /** Staging when the recovery started: promoted work only (BYT-314). */
+  stagingBefore: string;
   /** The committed target the recovery merges. */
   target: string;
 }
@@ -58,9 +60,7 @@ describe.sequential("local target recovery after staging moved", () => {
     async (state) => {
       const fixture = await createFixture();
       const waiting = await waitOnLocalTargetConflict(fixture);
-      const other = await integrateOnStaging(fixture, "other", false);
-      expect(other.status).toBe("succeeded");
-      const promoted = git(fixture.repo, "rev-parse", "main");
+      const promoted = legacyPromotionOfResult(fixture, waiting.result);
       expect(ancestor(fixture, waiting.result, promoted)).toBe(true);
       expect(git(fixture.repo, "rev-parse", staging)).toBe(promoted);
       let committed: string | undefined;
@@ -104,7 +104,7 @@ describe.sequential("local target recovery after staging moved", () => {
       expect(session.localTargetRecoveryHistory.at(-1)).toEqual({
         baseCommit: waiting.result,
         targetCommit: waiting.target,
-        stagingBefore: waiting.result,
+        stagingBefore: waiting.stagingBefore,
         worktree: waiting.recoveryWorktree,
         ...(committed
           ? {
@@ -131,48 +131,63 @@ describe.sequential("local target recovery after staging moved", () => {
   );
 
   it(
-    "restarts reconciliation from staging that moved forward without reaching the target",
+    "restarts reconciliation from staging that moved forward without reaching the target, without delivering it",
     async () => {
       const fixture = await createFixture();
       const waiting = await waitOnLocalTargetConflict(fixture);
-      const other = await integrateOnStaging(fixture, "other", true);
-      expect(other.status).toBe("promotion_pending");
-      const moved = other.integratedCommit;
-      expect(git(fixture.repo, "rev-parse", staging)).toBe(moved);
-      expect(git(fixture.repo, "rev-parse", "main")).toBe(waiting.target);
-      // Committing the note that blocked that promotion moves the target too.
-      git(fixture.repo, "add", "notes.txt");
-      git(fixture.repo, "commit", "-m", "notes");
+      // An older coordinator left another session's unpromoted integration
+      // on staging.
+      const moved = git(
+        fixture.repo,
+        "commit-tree",
+        `${waiting.stagingBefore}^{tree}`,
+        "-p",
+        waiting.stagingBefore,
+        "-m",
+        "Integrate session_other: unpromoted",
+      );
+      git(fixture.repo, "update-ref", `refs/heads/${staging}`, moved);
+      commitFile(fixture.repo, "notes.txt", "notes\n", "notes");
       const target = git(fixture.repo, "rev-parse", "main");
       const validations = (await validationTrees(fixture)).length;
 
-      const resumed = await runCliOk(fixture, waiting.worktree, ["resume"]);
+      const restarted = await runCli(fixture, waiting.worktree, ["resume"]);
 
-      expect(resumed.stdout).toContain(
-        `moved from ${waiting.result} to ${moved} while`,
+      expect(restarted.stdout).toContain(
+        `moved from ${waiting.stagingBefore} to ${moved} while`,
       );
-      expect(resumed.stdout).toContain(
+      expect(restarted.stdout).toContain(
         `restarting local target reconciliation from ${moved} with full validation`,
       );
-      const session = await sessionFor(fixture, waiting.worktree);
-      expect(session.status).toBe("succeeded");
+      // Staging is not merged in, so the target merge conflicts again.
+      expect(restarted.code).toBe(1);
+      expect(restarted.stderr).toContain(
+        "Resolve and stage local target conflicts",
+      );
+      let session = await sessionFor(fixture, waiting.worktree);
       expect(session.localTargetRecoveryHistory.at(-1)).toMatchObject({
         baseCommit: waiting.result,
-        stagingBefore: waiting.result,
+        stagingBefore: waiting.stagingBefore,
         targetCommit: waiting.target,
         worktree: waiting.recoveryWorktree,
       });
       expect(session.localTargetRecovery).toMatchObject({
-        baseCommit: moved,
+        baseCommit: waiting.result,
         stagingBefore: moved,
         targetCommit: target,
       });
-      for (const commit of [waiting.result, moved, target])
+      const rebuilt = session.integrationWorktreePath;
+      await writeFile(join(rebuilt, "shared.txt"), "target\ntask\n");
+      git(rebuilt, "add", "shared.txt");
+
+      await runCliOk(fixture, waiting.worktree, ["resume"]);
+
+      session = await sessionFor(fixture, waiting.worktree);
+      expect(session.status).toBe("succeeded");
+      for (const commit of [waiting.result, target])
         expect(ancestor(fixture, commit, session.promotedCommit)).toBe(true);
+      expect(ancestor(fixture, moved, session.promotedCommit)).toBe(false);
       expect(git(fixture.repo, "rev-parse", "main")).toBe(
-        session.promotedCommit,
-      );
-      expect(git(fixture.repo, "rev-parse", staging)).toBe(
         session.promotedCommit,
       );
       // The restarted merge is validated in full before promotion.
@@ -239,15 +254,11 @@ describe.sequential("local target recovery after staging moved", () => {
     async () => {
       const fixture = await createFixture();
       const waiting = await waitOnLocalTargetConflict(fixture);
-      const other = await integrateOnStaging(fixture, "other", true);
-      expect(other.status).toBe("promotion_pending");
-      // Staging history is then replaced without the waiting session's result.
+      // Staging history is then replaced without the recovery's baseline.
       const replacement = git(
         fixture.repo,
         "commit-tree",
         `${waiting.target}^{tree}`,
-        "-p",
-        waiting.target,
         "-m",
         "replacement staging",
       );
@@ -258,12 +269,14 @@ describe.sequential("local target recovery after staging moved", () => {
 
       expect(refused.code).toBe(1);
       expect(refused.stderr).toContain(
-        `Staging ${staging} moved to ${replacement}, which no longer contains local target recovery baseline ${waiting.result}, and target main at ${waiting.target} does not contain validated result ${waiting.result}`,
+        `Staging ${staging} moved to ${replacement}, which no longer contains local target recovery baseline ${waiting.stagingBefore}, and target main at ${waiting.target} does not contain validated result ${waiting.result}`,
       );
       const session = await sessionFor(fixture, waiting.worktree);
       expect(session.status).toBe("needs_review");
       expect(session.recoveryPhase).toBe("local_target");
-      expect(session.localTargetRecovery.stagingBefore).toBe(waiting.result);
+      expect(session.localTargetRecovery.stagingBefore).toBe(
+        waiting.stagingBefore,
+      );
       expect(git(fixture.repo, "rev-parse", staging)).toBe(replacement);
       expect(git(fixture.repo, "rev-parse", "main")).toBe(waiting.target);
       expect(await validationTrees(fixture)).toHaveLength(validations);
@@ -300,6 +313,9 @@ async function waitOnLocalTargetConflict(
   let session = await sessionFor(fixture, worktree);
   expect(session.status).toBe("promotion_pending");
   const result = session.integratedCommit;
+  // The unpromoted result stays off staging.
+  const stagingBefore = git(fixture.repo, "rev-parse", staging);
+  expect(stagingBefore).toBe(git(fixture.repo, "rev-parse", "main"));
   git(fixture.repo, "add", "shared.txt");
   git(fixture.repo, "commit", "-m", "target work");
   const target = git(fixture.repo, "rev-parse", "main");
@@ -313,47 +329,34 @@ async function waitOnLocalTargetConflict(
   expect(session.recoveryPhase).toBe("local_target");
   expect(session.localTargetRecovery).toMatchObject({
     baseCommit: result,
-    stagingBefore: result,
+    stagingBefore,
     targetCommit: target,
   });
   const recoveryWorktree = session.integrationWorktreePath;
   await writeFile(join(recoveryWorktree, "shared.txt"), "target\ntask\n");
   git(recoveryWorktree, "add", "shared.txt");
-  return { worktree, recoveryWorktree, result, target };
+  return { worktree, recoveryWorktree, result, stagingBefore, target };
 }
 
 /**
- * Integrates a session started from the current target while the waiting
- * recovery holds its result on staging; the merge repeats that conflict.
+ * The state an older coordinator left: another session's delivery carried
+ * the waiting result to the target, and staging advanced with it.
  */
-async function integrateOnStaging(
-  fixture: Fixture,
-  name: string,
-  blockPromotion: boolean,
-): Promise<any> {
-  const worktree = await addWorktree(fixture, name);
-  await runCliOk(fixture, worktree, ["begin", "--summary", name]);
-  commitFile(worktree, `${name}.txt`, `${name}\n`, name);
-  const conflicted = await runCli(fixture, worktree, [
-    "integrate",
-    "--summary",
-    name,
+function legacyPromotionOfResult(fixture: Fixture, result: string): string {
+  try {
+    git(fixture.repo, "merge", "--no-ff", "--no-commit", result);
+  } catch {
+    // The merge repeats the recovery's shared.txt conflict.
+  }
+  execFileSync(process.execPath, [
+    "-e",
+    `require('fs').writeFileSync(${JSON.stringify(join(fixture.repo, "shared.txt"))},"target\\ntask\\n")`,
   ]);
-  expect(conflicted.code).toBe(1);
-  expect(conflicted.stdout).toContain("using isolated worktree");
-  const pending = await sessionFor(fixture, worktree);
-  await writeFile(
-    join(pending.integrationWorktreePath, "shared.txt"),
-    "target\ntask\n",
-  );
-  git(pending.integrationWorktreePath, "add", "shared.txt");
-  if (blockPromotion)
-    await writeFile(join(fixture.repo, "notes.txt"), "uncommitted\n");
-  const resumed = await runCli(fixture, worktree, ["resume"]);
-  expect(resumed.code, resumed.stdout + resumed.stderr).toBe(
-    blockPromotion ? 1 : 0,
-  );
-  return await sessionFor(fixture, worktree);
+  git(fixture.repo, "add", "shared.txt");
+  git(fixture.repo, "commit", "-m", "Integrate session_other: legacy");
+  const promoted = git(fixture.repo, "rev-parse", "main");
+  git(fixture.repo, "update-ref", `refs/heads/${staging}`, promoted);
+  return promoted;
 }
 
 async function createFixture(): Promise<Fixture> {
