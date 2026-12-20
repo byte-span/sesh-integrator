@@ -2518,7 +2518,13 @@ async function fastForwardDetachedToTarget(
   await refreshTargetBaseline(repository, session);
   const target = session.targetCommitBeforeIntegration;
   if (!target) throw new Error("Session is missing target baseline metadata");
-  await moveStagingCheckoutToTarget(repository, session, worktree, head, target);
+  await moveStagingCheckoutToTarget(
+    repository,
+    session,
+    worktree,
+    head,
+    target,
+  );
   return target;
 }
 
@@ -2613,7 +2619,14 @@ async function advanceStagingToPromoted(
       holder.head === staging &&
       (await pathExists(holder.path)) &&
       !(await hasMergeInProgress(holder.path)) &&
-      (await isClean(holder.path)) &&
+      // No tracked changes. Untracked files the fast-forward would overwrite
+      // make it refuse; a status failure (such as an inaccessible tracked
+      // file the integration already preserves) does not throw here.
+      (
+        await run("git", ["diff", "--quiet", "HEAD", "--"], {
+          cwd: holder.path,
+        })
+      ).code === 0 &&
       (
         await run("git", ["merge", "--ff-only", "--no-edit", promoted], {
           cwd: holder.path,

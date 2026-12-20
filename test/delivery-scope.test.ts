@@ -88,7 +88,11 @@ describe.sequential("delivery scope (BYT-314)", () => {
     const { a, firstReady, second, secondReady, originalMain } =
       await failFirstDelivery(fixture);
     // The validated but unpromoted integration never reached staging.
-    const staging = git(fixture.repo, "rev-parse", "sesh-integrator/integration");
+    const staging = git(
+      fixture.repo,
+      "rev-parse",
+      "sesh-integrator/integration",
+    );
     expect(staging).toBe(originalMain);
     expect(contains(fixture.repo, a.integratedCommit!, staging)).toBe(false);
 
@@ -218,10 +222,24 @@ describe.sequential("delivery scope (BYT-314)", () => {
     git(repo, "switch", "-c", "own-source", target);
     const ownReady = commitFile(repo, "own.txt", "own\n", "own work");
     git(repo, "switch", "--detach", foreign);
-    git(repo, "merge", "--no-ff", "-m", "Integrate session_own_1: own", ownReady);
+    git(
+      repo,
+      "merge",
+      "--no-ff",
+      "-m",
+      "Integrate session_own_1: own",
+      ownReady,
+    );
     const leaked = git(repo, "rev-parse", "HEAD");
     git(repo, "switch", "--detach", target);
-    git(repo, "merge", "--no-ff", "-m", "Integrate session_own_1: own", ownReady);
+    git(
+      repo,
+      "merge",
+      "--no-ff",
+      "-m",
+      "Integrate session_own_1: own",
+      ownReady,
+    );
     const clean = git(repo, "rev-parse", "HEAD");
     const session = { id: "session_own_1", readyCommit: ownReady } as Session;
 
