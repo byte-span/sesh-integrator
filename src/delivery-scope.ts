@@ -41,6 +41,8 @@ export async function deliveryOwner(session: Session): Promise<DeliveryOwner> {
 export async function assertDeliversOnlyOwnWork(options: {
   cwd: string;
   session: Session;
+  /** Who owns the delivery, when not derived from `session` (batch members). */
+  owner?: DeliveryOwner;
   tip: string;
   onTarget: Array<string | null | undefined>;
   action: string;
