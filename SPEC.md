@@ -87,9 +87,21 @@ error when both fail. No secret-file access is required for locking.
 
 If an earlier integration preserves conflicts or failed validation in the
 canonical integration worktree, later sessions use detached session-owned
-integration worktrees. A validated isolated result advances the staging ref
-with an expected-old check, so preserved review state does not monopolize the
+integration worktrees, so preserved review state does not monopolize the
 repository.
+
+Staging holds only promoted work (BYT-314). A validated integration is kept as
+the session's recovery-ref protected commit; staging advances to it only after
+its target promotion succeeds (a clean canonical worktree is fast-forwarded in
+place; staging held by preserved review state is left behind and
+fast-forwards at the next integration). A promotion or recovery that fails
+leaves staging where it was, so another session never integrates onto, and
+delivers, unpromoted work. Every integration starts from the synced target;
+staging ahead of or divergent from it is refused in shared and detached
+worktrees alike. Before promoting to the target and before pushing it, the
+integrator checks that every commit going out is in the session's ready
+history, is an integration commit naming the session (or its batch members),
+or is already on the target; anything else blocks with the offending commits.
 
 This means integration has no idle background process or polling state to maintain.
 
@@ -528,8 +540,8 @@ A tier may explicitly request `bypassIntegrationWorktree`. The bypass requires
 the exact ready commit to have passed `seshx validate`, zero integration
 commands for the tier, and zero post-integration commands. It still acquires the
 repository lock, merges against the current integration HEAD using Git plumbing,
-atomically advances the dedicated staging branch, and then uses the same safe
-target-promotion path. Conflicts or an unsafe tool-owned worktree fall back to
+and then uses the same safe target-promotion path, after which staging advances
+to the promoted commit. Conflicts or an unsafe tool-owned worktree fall back to
 normal integration. It never removes a user worktree or pushes.
 
 A tier may explicitly request `bypassBuildQueue` for quick checks. Its source
@@ -741,7 +753,7 @@ discard user changes. `resume` retries only the preserved validated commit.
 
 Integration worktrees are built on the newest target: the target ref is re-read
 once the worktree exists, and a detached session-owned worktree starts from the
-target when staging is strictly behind it. When the target still moves forward
+target (staging is behind it or equal; anything else is refused). When the target still moves forward
 before promotion (or the validated commit is otherwise not a fast-forward of
 it), `integrate` and `resume` re-integrate automatically through the local
 target reconciliation `resume` uses, with full revalidation, at most 3 times per
@@ -1269,7 +1281,9 @@ before trusting the recorded staging commit. When the target already contains
 the validated result, the session is recorded as integrated through that
 promotion without a new commit, the bundle is archived and the stale attempt
 stays in recovery history. Staging that moved forward and still contains the
-recorded commit restarts reconciliation from the new tip with full validation.
+recorded commit restarts reconciliation with full validation. Reconciliation
+merges only the target into the validated result, never staging, so work an
+older coordinator left unpromoted on staging does not ride along.
 Other staging stops for ancestry review.
 
 Promotion recovery also checks ancestry when the live target still equals the

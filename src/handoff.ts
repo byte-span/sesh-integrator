@@ -52,6 +52,7 @@ import {
   hasMergeInProgress,
   inspectGit,
   isClean,
+  listWorktrees,
   observeGitState,
   refCommit,
   unmergedFiles,
@@ -146,6 +147,7 @@ import {
   targetBranch,
 } from "./promotion.js";
 import { promoteByPullRequest, pullRequestPromotion } from "./pull-request.js";
+import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
 import {
   recordLocalTargetRecovery,
   verifyRecoveryBundle,
@@ -2240,33 +2242,12 @@ async function validateCommitAndFinish(
     await recordLocalTargetRecovery(repository, session);
     await writeSession(session);
   }
-  if (session.integrationWorktreeDetached) {
-    const expected =
-      session.localTargetRecovery && session.recoveryPhase === "local_target"
-        ? session.localTargetRecovery.stagingBefore
-        : (session.integrationStagingBefore ?? session.conflictIntegrationHead);
-    if (!expected)
-      throw new Error("Detached integration is missing its staging baseline");
-    const update = await run(
-      "git",
-      [
-        "update-ref",
-        `refs/heads/${repository.integrationBranch}`,
-        session.integratedCommit,
-        expected,
-      ],
-      { cwd: repository.path },
-    );
-    if (update.code !== 0) {
-      if (session.recoveryPhase === "local_target")
-        throw new Error(
-          `Staging ${repository.integrationBranch} moved from ${expected} while ${session.id} validated its local target recovery; the result is preserved at ${session.integratedCommit}. Run seshx resume: it re-reads staging and closes or restarts the recovery.`,
-        );
-      throw new Error(
-        `Integration branch advanced while ${session.id} was pending; its validated commit is preserved at ${session.integratedCommit}. Resume after reconciling the newer staging history.`,
-      );
-    }
-  }
+  // BYT-314: staging holds only promoted work. A validated commit that is
+  // never promoted must not become the base another session integrates onto,
+  // so the shared worktree's commit is moved back off staging here and staging
+  // advances to the promoted commit only after promotion succeeds.
+  if (integrationBranchAdvanced && !session.integrationWorktreeDetached)
+    await holdStagingUntilPromotion(repository, worktree);
   session.integratedAt = new Date().toISOString();
   session.waitingForLock = false;
   session.awaitingConflictResolution = false;
@@ -2380,15 +2361,7 @@ async function tryDirectIntegration(
     );
     return false;
   }
-  await git(
-    [
-      "update-ref",
-      branchRef,
-      integratedCommit,
-      existingIntegrationHead ?? "0000000000000000000000000000000000000000",
-    ],
-    repository.path,
-  );
+  // Staging advances only once promotion succeeds (BYT-314).
   session.integratedCommit = integratedCommit;
   await recordStagingCommitRecovery(repository, session, integratedCommit);
   session.integratedAt = new Date().toISOString();
@@ -2531,9 +2504,10 @@ async function refreshTargetBaseline(
 
 /**
  * Moves a new detached integration worktree from the staging tip `head` to
- * the freshly re-read target when staging is strictly behind it, and returns
- * the resulting HEAD. Staging ahead of or diverged from the target (such as
- * an unpromoted recovery result) is kept; promotion re-integrates it.
+ * the freshly re-read target and returns the resulting HEAD. Like the shared
+ * worktree's alignment, staging ahead of or diverged from the target (such as
+ * another session's unpromoted or failed integration) is refused, so it never
+ * rides along in this session's delivery (BYT-314).
  */
 async function fastForwardDetachedToTarget(
   repository: RepositoryConfig,
@@ -2543,13 +2517,8 @@ async function fastForwardDetachedToTarget(
 ): Promise<string> {
   await refreshTargetBaseline(repository, session);
   const target = session.targetCommitBeforeIntegration;
-  if (
-    !target ||
-    head === target ||
-    !(await commitContains(worktree, head, target))
-  )
-    return head;
-  await git(["merge", "--ff-only", "--no-edit", target], worktree);
+  if (!target) throw new Error("Session is missing target baseline metadata");
+  await moveStagingCheckoutToTarget(repository, session, worktree, head, target);
   return target;
 }
 
@@ -2564,25 +2533,102 @@ async function alignIntegrationBranchWithTarget(
   const target = session.targetCommitBeforeIntegration;
   if (!target) throw new Error("Session is missing target baseline metadata");
   const staging = await git(["rev-parse", "HEAD"], worktree);
-  if (staging === target) return;
-  const stagingBehind = await run(
-    "git",
-    ["merge-base", "--is-ancestor", staging, target],
-    { cwd: worktree },
+  await moveStagingCheckoutToTarget(
+    repository,
+    session,
+    worktree,
+    staging,
+    target,
   );
-  if (stagingBehind.code === 0) {
+}
+
+/**
+ * Fast-forwards an integration checkout at staging tip `staging` to `target`.
+ * Staging that is ahead of or diverged from the target holds work that was
+ * never promoted; integrating onto it would deliver that work too.
+ */
+async function moveStagingCheckoutToTarget(
+  repository: RepositoryConfig,
+  session: Session,
+  worktree: string,
+  staging: string,
+  target: string,
+): Promise<void> {
+  if (staging === target) return;
+  if (await commitContains(worktree, staging, target)) {
     await git(["merge", "--ff-only", "--no-edit", target], worktree);
     return;
   }
-  const targetBehind = await run(
-    "git",
-    ["merge-base", "--is-ancestor", target, staging],
-    { cwd: worktree },
-  );
-  const relation = targetBehind.code === 0 ? "ahead of" : "divergent from";
+  const relation = (await commitContains(worktree, target, staging))
+    ? "ahead of"
+    : "divergent from";
   throw new Error(
     `Staging branch ${repository.integrationBranch} at ${staging} is ${relation} target ${session.targetBranch} at ${target}. Run seshx reconcile to audit historical integrations before starting new work.`,
   );
+}
+
+/**
+ * Moves the shared integration worktree's new merge commit back off staging,
+ * keeping it as the session's validated (and recovery-ref protected) commit.
+ * Staging advances to it only after promotion succeeds.
+ */
+async function holdStagingUntilPromotion(
+  repository: RepositoryConfig,
+  worktree: string,
+): Promise<void> {
+  if (targetBranch(repository) === repository.integrationBranch) return;
+  const before = await git(["rev-parse", "HEAD^1"], worktree);
+  await git(["reset", "--keep", before], worktree);
+}
+
+/**
+ * Advances staging to the commit just promoted to the target, when staging
+ * is an ancestor of it. A clean canonical worktree holding staging is
+ * fast-forwarded in place; staging held by preserved review state, or that
+ * moved elsewhere, is left alone and fast-forwards at the next integration.
+ */
+async function advanceStagingToPromoted(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<void> {
+  const promoted = session.promotedCommit;
+  if (!promoted || targetBranch(repository) === repository.integrationBranch)
+    return;
+  const branchRef = `refs/heads/${repository.integrationBranch}`;
+  const staging = await refCommit(repository.path, branchRef);
+  if (staging === promoted) return;
+  const leave = () =>
+    process.stdout.write(
+      `Left ${repository.integrationBranch} at ${staging ?? "(missing)"}; another worktree holds it or it moved. It fast-forwards to the promoted target at the next integration.\n`,
+    );
+  if (staging && !(await commitContains(repository.path, staging, promoted)))
+    return void leave();
+  const holders = (await listWorktrees(repository.path)).filter(
+    (item) => item.branch === branchRef,
+  );
+  const holder = holders[0];
+  if (holders.length > 1) return void leave();
+  if (holder) {
+    if (
+      holder.head === staging &&
+      (await pathExists(holder.path)) &&
+      !(await hasMergeInProgress(holder.path)) &&
+      (await isClean(holder.path)) &&
+      (
+        await run("git", ["merge", "--ff-only", "--no-edit", promoted], {
+          cwd: holder.path,
+        })
+      ).code === 0
+    )
+      return;
+    return void leave();
+  }
+  const update = await run(
+    "git",
+    ["update-ref", branchRef, promoted, staging ?? ZERO_OID],
+    { cwd: repository.path },
+  );
+  if (update.code !== 0) leave();
 }
 
 async function runPostIntegrationAndPromote(
@@ -2613,6 +2659,7 @@ async function runPostIntegrationAndPromote(
     await reintegrateOntoMovedTarget(repository, session, error);
     return;
   }
+  await advanceStagingToPromoted(repository, session);
   if (integrationBranchAdvanced) {
     session.recoveryPhase = "post_integration";
     await writeSession(session);
@@ -2867,6 +2914,24 @@ async function resumeStaleMergeExpectation(
       head: session.conflictIntegrationHead,
       mergeHead: session.remoteRecoveryCommit,
     };
+  // The plain integration conflict: the owner died while the merge of its
+  // ready commit waited for resolution in its integration worktree.
+  if (
+    !session.recoveryPhase &&
+    session.awaitingConflictResolution &&
+    session.conflictIntegrationHead &&
+    session.readyCommit
+  )
+    return {
+      worktree:
+        session.integrationWorktreePath ??
+        join(
+          (await worktreePaths(repository.path)).worktrees,
+          session.repositoryId,
+        ),
+      head: session.conflictIntegrationHead,
+      mergeHead: session.readyCommit,
+    };
   return undefined;
 }
 
@@ -3030,12 +3095,12 @@ async function validateRemoteRecoveryAndContinue(
     worktree,
   );
   const replayed = await git(["rev-parse", "HEAD"], worktree);
-  if (session.remoteRecoveryWorktree === worktree)
-    await advanceStagingAfterDetachedReplay(
-      repository,
-      session.conflictIntegrationHead,
-      replayed,
-    );
+  // Staging advances to the replay once it is promoted (BYT-314); a replay
+  // moved off the shared worktree keeps a recovery ref meanwhile.
+  if (session.remoteRecoveryWorktree !== worktree) {
+    await recordStagingCommitRecovery(repository, session, replayed);
+    await holdStagingUntilPromotion(repository, worktree);
+  }
   session.integratedCommit = replayed;
   session.integratedAt = new Date().toISOString();
   if (!session.promotedCommit) {
@@ -3056,35 +3121,6 @@ async function validateRemoteRecoveryAndContinue(
   );
 }
 
-/**
- * Moves staging to a replay made in a session-owned detached worktree, only
- * when staging still points at the replayed commit's base and no worktree has
- * it checked out: moving a checked-out branch would shift that worktree (and
- * any unfinished merge in it) underneath its owner. Staging left behind is an
- * ancestor of the promoted target and fast-forwards at the next integration.
- */
-async function advanceStagingAfterDetachedReplay(
-  repository: RepositoryConfig,
-  base: string | undefined,
-  replayed: string,
-): Promise<void> {
-  const branchRef = `refs/heads/${repository.integrationBranch}`;
-  const staging = await refCommit(repository.path, branchRef);
-  if (
-    base &&
-    staging === base &&
-    !(await isBranchCheckedOut(repository, branchRef))
-  ) {
-    const update = await run("git", ["update-ref", branchRef, replayed, base], {
-      cwd: repository.path,
-    });
-    if (update.code === 0) return;
-  }
-  process.stdout.write(
-    `Left ${repository.integrationBranch} at ${staging ?? "(missing)"}; another worktree holds it or it moved. It fast-forwards to the promoted target at the next integration.\n`,
-  );
-}
-
 async function completePromotion(
   repository: RepositoryConfig,
   session: Session,
@@ -3095,6 +3131,17 @@ async function completePromotion(
       "Session is missing validated integration promotion metadata",
     );
   }
+  await assertDeliversOnlyOwnWork({
+    cwd: repository.path,
+    session,
+    tip: session.integratedCommit,
+    onTarget: [
+      session.targetCommitBeforeIntegration,
+      session.remoteRecoveryCommit,
+      session.remoteRecoveryBaseline,
+    ],
+    action: `promotion to ${targetBranch(repository)}`,
+  });
   let targetWorktree: string | undefined;
   try {
     targetWorktree = await promoteValidatedCommit(
@@ -3611,21 +3658,8 @@ async function reconcileLocalTarget(
   session.conflictIntegrationHead = state.baseCommit;
   await writeSession(session);
   if (state.resultCommit) {
-    // Commit and validation evidence survived interruption before staging/promotion.
-    const staging = await refCommit(
-      repository.path,
-      `refs/heads/${repository.integrationBranch}`,
-    );
-    if (staging !== state.resultCommit)
-      await git(
-        [
-          "update-ref",
-          `refs/heads/${repository.integrationBranch}`,
-          state.resultCommit,
-          state.stagingBefore,
-        ],
-        repository.path,
-      );
+    // Commit and validation evidence survived interruption before promotion;
+    // staging advances to the result only once it is promoted (BYT-314).
     session.integratedCommit = state.resultCommit;
     session.integratedAt = new Date().toISOString();
     session.awaitingConflictResolution = false;
@@ -3687,47 +3721,9 @@ async function reconcileLocalTarget(
     if (!merging) {
       if (!(await isClean(worktree)))
         throw new Error(`Local reconciliation worktree is dirty: ${worktree}`);
-      // Octopus merges cannot expose useful conflict state. Reconcile staging first
-      // only when it already contains the preserved result, then merge the target.
-      // A detached remote replay can leave staging behind its result; the
-      // result already contains that staging, so there is nothing to add.
-      const stagingContained =
-        (
-          await run(
-            "git",
-            [
-              "merge-base",
-              "--is-ancestor",
-              state.stagingBefore,
-              state.baseCommit,
-            ],
-            { cwd: worktree },
-          )
-        ).code === 0;
-      if (!stagingContained) {
-        if (
-          (
-            await run(
-              "git",
-              [
-                "merge-base",
-                "--is-ancestor",
-                state.baseCommit,
-                state.stagingBefore,
-              ],
-              { cwd: worktree },
-            )
-          ).code !== 0
-        )
-          throw new Error(
-            "New staging diverged from the preserved validated result; manual ancestry review required; all recovery inputs retained",
-          );
-        await git(["merge", "--ff-only", state.stagingBefore], worktree);
-        state.baseCommit = state.stagingBefore;
-        session.conflictIntegrationHead = state.baseCommit;
-        await recordLocalTargetRecovery(repository, session);
-        await writeSession(session);
-      }
+      // Only the target is merged into the validated result. Staging is
+      // never merged in: it may hold another session's unpromoted work, which
+      // must not ride along in this delivery (BYT-314).
       const result = await run(
         "git",
         ["merge", "--no-ff", "--no-commit", state.targetCommit],

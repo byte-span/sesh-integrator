@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { integrationBatchingSettings } from "./batch-settings.js";
 import { runSetupWithRetry } from "./cache.js";
 import { withDelivery } from "./delivery-policy.js";
+import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
 import {
   git,
   hasMergeInProgress,
@@ -677,7 +678,7 @@ async function promoteCandidate(
 ): Promise<"continue" | "stop"> {
   const repository = context.repository;
   const sessions = assembly.included;
-  await advanceStaging(context, assembly.staging, assembly.commit);
+  // Staging advances only once the batch commit is promoted (BYT-314).
   const integratedAt = new Date().toISOString();
   for (const session of sessions) {
     session.integratedCommit = assembly.commit;
@@ -698,6 +699,13 @@ async function promoteCandidate(
   );
   let targetWorktree: string | undefined;
   try {
+    await assertDeliversOnlyOwnWork({
+      cwd: repository.path,
+      session: context.leader,
+      tip: assembly.commit,
+      onTarget: [assembly.target],
+      action: `promotion to ${context.targetBranch}`,
+    });
     targetWorktree = await measurePhase("promotion", async () =>
       promoteValidatedCommit(
         repository,
@@ -715,6 +723,13 @@ async function promoteCandidate(
     }
     if (error instanceof PromotionBlockedError) return "stop";
     throw error;
+  }
+  try {
+    await advanceStaging(context, assembly.staging, assembly.commit);
+  } catch (error) {
+    process.stdout.write(
+      `Integration batch ${context.id}: promoted ${assembly.commit}, but left staging behind (${errorMessage(error)}); it fast-forwards to the target at the next integration.\n`,
+    );
   }
   const promotedAt = new Date().toISOString();
   for (const session of sessions) {
