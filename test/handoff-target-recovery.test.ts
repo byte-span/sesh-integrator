@@ -400,8 +400,12 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(result.stderr).toContain("inaccessible worktree");
     const pending = (await sessions(fixture))[0]!;
     expect(pending.status).toBe("promotion_pending");
+    // The unpromoted integration stays off staging (BYT-314).
     expect(git(fixture.repo, "rev-parse", "sesh-integrator/integration")).toBe(
-      pending.integratedCommit,
+      pending.targetCommitBeforeIntegration,
+    );
+    expect(git(fixture.repo, "rev-parse", "main")).toBe(
+      pending.targetCommitBeforeIntegration,
     );
   });
 

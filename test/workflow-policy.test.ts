@@ -23,6 +23,10 @@ const SKILL_RELEASES = [
     version: "0.1.2",
     hash: "sha256:4f208e5cf469c7e80aeab9a0f6c9f348a0af180f9a93157b0e49a4eea325a668",
   },
+  {
+    version: "0.1.3",
+    hash: "sha256:f837ef36ef008b9ca7180ecd68f8ffb4e9dd36f3f6112e21ca7cf96aa8f1b2a6",
+  },
 ];
 
 describe("bundled workflow trigger policy", () => {

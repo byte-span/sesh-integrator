@@ -361,6 +361,25 @@ export async function reconstructRecoveryWorktree(
       currentStaging = currentTarget;
     }
     session.targetCommitBeforeIntegration = currentTarget;
+  } else if (session.targetBranch) {
+    // Staging holds only promoted work and may lag the target when a
+    // preserved worktree held it (BYT-314): rebuild on the target itself.
+    const currentTarget = await refCommit(
+      repository.path,
+      `refs/heads/${session.targetBranch}`,
+    );
+    if (
+      currentTarget &&
+      currentTarget !== currentStaging &&
+      (
+        await run(
+          "git",
+          ["merge-base", "--is-ancestor", currentStaging, currentTarget],
+          { cwd: repository.path },
+        )
+      ).code === 0
+    )
+      currentStaging = currentTarget;
   }
   // A detached integration starts from the synced target when staging is
   // behind it, so its snapshot may sit on a base ahead of staging. Restore it
