@@ -603,6 +603,14 @@ at the shared batch commit, or the result of integrating it alone after a
 combined validation failed. A session left out because its merge conflicts
 keeps waiting and then integrates alone with the normal conflict prompt.
 
+To validate sessions together on purpose, start their `integrate` commands at
+the same time and give each the others with `--batch-with <session-id>`
+(repeatable). Whichever takes the lock first waits up to 2 minutes for the named
+sessions to start waiting, prints `waiting for <ids> to join (--batch-with)`,
+then claims them all, even past `maxSessions` (up to 64). A named session that
+already ended, was integrated, joined another batch or whose `integrate`
+exited is not waited for. Batching must be enabled for the repository.
+
 The staging branch starts from, or safely fast-forwards to, the current target.
 `integrate` re-reads the local target once the integration worktree exists, so
 a target synced or committed after the baseline was captured is integrated

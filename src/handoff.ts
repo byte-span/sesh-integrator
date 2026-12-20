@@ -894,6 +894,7 @@ export async function integrateCommand(
   rolloutDisposition: RolloutDisposition | undefined,
   rolloutFollowUps: string[],
   sessionId?: string,
+  batchWith: string[] = [],
 ): Promise<Session> {
   if (!summary.trim()) throw new Error('integrate requires --summary "..."');
   if (!rolloutDisposition) {
@@ -1099,6 +1100,7 @@ export async function integrateCommand(
             canonicalWorktree,
             ops: batchOperations(current, canonicalWorktree),
             deferredIncidents,
+            ...(batchWith.length ? { batchWith } : {}),
           });
       if (batch.kind === "done") {
         process.stdout.write(
