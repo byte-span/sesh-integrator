@@ -701,7 +701,14 @@ async function promoteCandidate(
   try {
     await assertDeliversOnlyOwnWork({
       cwd: repository.path,
-      session: context.leader,
+      session: sessions[0]!,
+      // The sessions merged into this batch, which may exclude the leader.
+      owner: {
+        sessionIds: sessions.map((session) => session.id),
+        readyCommits: sessions.flatMap((session) =>
+          session.readyCommit ? [session.readyCommit] : [],
+        ),
+      },
       tip: assembly.commit,
       onTarget: [assembly.target],
       action: `promotion to ${context.targetBranch}`,

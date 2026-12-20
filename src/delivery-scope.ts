@@ -47,7 +47,7 @@ export async function assertDeliversOnlyOwnWork(options: {
   onTarget: Array<string | null | undefined>;
   action: string;
 }): Promise<void> {
-  const owner = await deliveryOwner(options.session);
+  const owner = options.owner ?? (await deliveryOwner(options.session));
   const exclude = [
     ...new Set(
       [...options.onTarget, ...owner.readyCommits].filter(

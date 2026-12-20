@@ -3150,6 +3150,12 @@ async function completePromotion(
     tip: session.integratedCommit,
     onTarget: [
       session.targetCommitBeforeIntegration,
+      // Work promoted since the baseline is on the target too; a moved target
+      // is then handled by promotion's re-integration.
+      await refCommit(
+        repository.path,
+        `refs/heads/${targetBranch(repository)}`,
+      ),
       session.remoteRecoveryCommit,
       session.remoteRecoveryBaseline,
     ],
