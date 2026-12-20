@@ -476,19 +476,22 @@ it("BYT-249: keeps a finished session's orphan while a process it started may st
     ),
   ).toBe(false);
   // Linux: a process working inside its directory.
-  const posix = { pid: 7284, cwd: "/home/worker/wt" };
+  const home = join("/", "home", "worker");
+  const posix = { pid: 7284, cwd: join(home, "wt") };
+  const nested = join(posix.cwd, "packages", "a");
+  const sibling = join(home, "wt2");
   expect(
     await workloadStopped(
       posix,
       table([]),
-      async () => new Map([[9300, "/home/worker/wt/packages/a"]]),
+      async () => new Map([[9300, nested]]),
     ),
   ).toBe(false);
   expect(
     await workloadStopped(
       posix,
       table([]),
-      async () => new Map([[9300, "/home/worker/wt2"]]),
+      async () => new Map([[9300, sibling]]),
     ),
   ).toBe(true);
   // A process table that can't be read confirms nothing.
