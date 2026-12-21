@@ -157,12 +157,22 @@ it("waits for the session record lock and serializes competing heartbeat writes"
   const pending = recordSessionActivity(session.id).finally(() => {
     settled = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(settled).toBe(false);
-  expect(await readSession(session.id)).toEqual(before);
-  await rm(lock);
-  const touched = (await pending)!;
-  expect(Date.parse(touched.lastActivityAt!)).toBeGreaterThan(
+  // Observe rejection immediately, even during the simulated lock hold.
+  const [heartbeat, hold] = await Promise.allSettled([
+    pending,
+    (async () => {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(settled).toBe(false);
+        expect(await readSession(session.id)).toEqual(before);
+      } finally {
+        await rm(lock);
+      }
+    })(),
+  ]);
+  if (heartbeat.status === "rejected") throw heartbeat.reason;
+  if (hold.status === "rejected") throw hold.reason;
+  expect(Date.parse(heartbeat.value!.lastActivityAt!)).toBeGreaterThan(
     Date.parse(before.lastActivityAt!),
   );
 

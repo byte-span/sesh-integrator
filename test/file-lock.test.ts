@@ -54,6 +54,21 @@ it("excludes legacy directory acquisition in both directions without removing ol
   await fs.mkdir(path);
 });
 
+it.runIf(process.platform === "win32")(
+  "retries transient EPERM without replacing an owner or hiding persistent denial",
+  async () => {
+    const path = join(await fixture(), "lock");
+    const denied = Object.assign(new Error("access denied"), { code: "EPERM" });
+    const create = vi.spyOn(fs, "open").mockRejectedValueOnce(denied);
+    const owner = (await tryFileLock(path))!;
+    create.mockRejectedValueOnce(denied);
+    expect(await tryFileLock(path)).toBeUndefined();
+    await releaseFileLock(owner);
+    create.mockRejectedValue(denied);
+    await expect(tryFileLock(path)).rejects.toBe(denied);
+  },
+);
+
 it("serializes independent processes and never admits two owners", async () => {
   const root = await fixture();
   const script = `
