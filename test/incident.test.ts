@@ -288,6 +288,7 @@ process.exitCode = 1;`,
       writeIncidentSummary(incident);
       const summary = printed.join("");
       for (const line of [
+        `Fix: ${incident.proposedFix}\nFix scope: ${incident.fixScope}`,
         "Failing tests: test/app.test.ts > app > adds numbers",
         "Failure locations: test/app.test.ts:12",
         "First error line: AssertionError: expected 3 to be 4",

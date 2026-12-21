@@ -461,6 +461,8 @@ export function writeIncidentSummary(incident: Incident): void {
   process.stderr.write(`\nHandoff incomplete — ${incident.id}\n`);
   process.stderr.write(`Cause: ${incident.diagnosis}\n`);
   process.stderr.write(`Fix: ${incident.proposedFix}\n`);
+  // Right after Fix, so a reader of the summary can tell an instruction (systemic) fix from a code or environment one.
+  process.stderr.write(`Fix scope: ${incident.fixScope}\n`);
   for (const [label, value] of incidentEvidence(incident))
     process.stderr.write(`${capitalized(label)}: ${value}\n`);
   process.stderr.write(
