@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdir,
@@ -211,6 +212,7 @@ it("reports broken includes without breaking local registrations or letting regi
   const local = await f.repo("local");
   const shared = await f.repo("shared");
   f.run(["register"], local);
+  await registerFixtureCheck(f.runtime);
   await writeFile(
     join(f.root, "unknown.json"),
     JSON.stringify({

@@ -1,6 +1,7 @@
 export type Command = [string, ...string[]];
 
 export interface ValidationCommandSpec {
+  name?: string;
   command: Command;
   resources?: {
     shared?: string[];

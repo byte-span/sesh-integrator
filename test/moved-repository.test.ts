@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawn } from "node:child_process";
 import {
   mkdir,
@@ -220,6 +221,7 @@ async function createFixture(): Promise<Fixture> {
   commitFile(f.oldPath, "README.md", "readme\n", "base");
   await cliOk(f, f.oldPath, ["init"]);
   await cliOk(f, f.oldPath, ["register"]);
+  await registerFixtureCheck(f.runtime);
   return f;
 }
 

@@ -1,3 +1,4 @@
+import { withChecks } from "./checks.js";
 import {
   QueueCancellation,
   QueueOwnershipUncertain,
@@ -936,6 +937,8 @@ export async function integrateCommand(
     "integration",
   );
 
+  // Keep the session editable if the validation contract needs repair.
+  const sourceChecks = await withChecks(repository, source.worktreePath);
   // Retries keep the originally persisted classification; check only what is recorded now.
   if (
     rolloutDisposition === "manual" &&
@@ -984,7 +987,7 @@ export async function integrateCommand(
     `Ready snapshot ${session.readyCommit} persisted for ${session.id}\n`,
   );
   const validation = selectValidation(
-    repository,
+    sourceChecks,
     committedPaths,
     session.readyCommit === source.head && sourceValidatedLocally(session),
   );
@@ -1366,7 +1369,10 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
     }
     throw error;
   }
-  const validation = selectValidation(repository, paths);
+  const validation = selectValidation(
+    await withChecks(repository, source.worktreePath),
+    paths,
+  );
   const queueBypass = validationQueueBypass(validation);
   process.stdout.write(
     `Validation tier: ${validation.name} (${paths.length} changed path(s))${queueBypass ? "; lightweight, bypasses the build queue" : ""}\n`,
@@ -2099,6 +2105,7 @@ async function validateCommitAndFinish(
   session: Session,
   worktree: string,
 ): Promise<void> {
+  repository = await withChecks(repository, worktree);
   // Local-target recovery always reruns the full commands in the queue.
   const validation =
     session.recoveryPhase === "local_target"
@@ -3077,6 +3084,7 @@ async function validateRemoteRecoveryAndContinue(
   session: Session,
   worktree: string,
 ): Promise<void> {
+  repository = await withChecks(repository, worktree);
   // A remote replay can change any part of the combined tree, so always run
   // the repository's full integration validation without session-tier caches.
   await runSetupWithRetry(repository, worktree);

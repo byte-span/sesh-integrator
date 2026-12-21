@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { harnessHomeEnv } from "./harness-env.js";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -84,6 +85,7 @@ async function fixture() {
         ),
     );
   ok(["register"]);
+  await registerFixtureCheck(runtime);
   ok(["setup", "--harness", "codex", "--harness", "claude", "--yes"]);
   return { root, home, runtime, repo, pkg, env, git, run, ok, sessions };
 }

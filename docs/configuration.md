@@ -4,6 +4,7 @@
 
 Commands below run from the repository root unless stated otherwise.
 
+- [Named checks](#named-checks)
 - [`register`](#register)
 - [Moved checkouts](#moved-checkouts)
 - [Integration batching](#integration-batching)
@@ -14,6 +15,69 @@ Commands below run from the repository root unless stated otherwise.
 - [Layered configuration (`config apply`)](#layered-configuration)
   - [Checking layer files (`config check`)](#checking-layer-files)
 - [Central delivery policy](#central-delivery-policy)
+
+### Named checks
+
+Commit `checks.json` at the repository root. Run `seshx draft-checks` there to
+print a proposal from Node scripts, Python manifests, Cargo.toml, go.mod or
+Makefile targets. Review the tools and arguments before saving. The command
+doesn't run checks or write a file. Validation never runs detection.
+
+For Node, run two independent checks together and build after both pass at integration.
+
+```json
+{
+  "checks": {
+    "lint": ["npm", "run", "lint"],
+    "test": ["npm", "test"],
+    "build": ["npm", "run", "build"]
+  },
+  "source": [["lint", "test"]],
+  "integration": [["lint", "test"], "build"]
+}
+```
+
+For Python, run the formatter first and then tests.
+
+```json
+{
+  "checks": {
+    "format": ["python", "-m", "ruff", "format", "--check", "."],
+    "test": ["python", "-m", "pytest"]
+  },
+  "source": ["format", "test"],
+  "integration": ["test"]
+}
+```
+
+For Make, give a target a descriptive progress label.
+
+```json
+{
+  "checks": { "verify": ["make", "check"] },
+  "source": ["verify"],
+  "integration": ["verify"]
+}
+```
+
+Use a nonempty name for each executable and argument list. Each string is one
+argument, with no implicit shell. Included registrations can use their layer's
+`{{variable}}` placeholders in arguments. Both phase lists are required.
+At least one must contain a check. Each name can appear once per phase.
+Groups run in order. Only nest names together when concurrent execution is safe.
+Existing preparation, queue and cache rules still apply.
+
+Optional `tiers` use the first entry whose paths cover every changed file.
+For example, `{"name":"tests","paths":["tests/**"],"source":["test"],"integration":["test"]}`
+inside the tiers array selects only tests. Empty lists can explicitly exempt
+a narrow tier. Queue bypass, direct integration and target-move reuse still
+require registration policy with matching tier name and paths.
+
+The file replaces validation commands and tiers for that tree. Setup and
+post-integration stay registered. Without the file, registered commands,
+including those captured by `register --auto-config` from `handoff:*`, still
+apply. Invalid files fail validation. If neither source provides checks,
+add the file or register commands before retrying.
 
 ### `register`
 

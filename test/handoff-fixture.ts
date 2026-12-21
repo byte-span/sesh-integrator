@@ -1,5 +1,6 @@
 // Shared fixtures for the handoff*.test.ts scenario files. Each test builds a
 // disposable Git repository and drives the built CLI (dist/cli.js) through it.
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -47,6 +48,14 @@ async function removeTemporaryRoots(): Promise<void> {
 }
 
 async function createFixture(sharedContents?: string): Promise<Fixture> {
+  const fixture = await createUncheckedFixture(sharedContents);
+  await registerFixtureCheck(fixture.runtime);
+  return fixture;
+}
+
+async function createUncheckedFixture(
+  sharedContents?: string,
+): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "sesh-integrator-test-"));
   temporaryRoots.push(root);
   const fixture = {
@@ -475,6 +484,7 @@ export {
   createFakeGh,
   createFakeSigningProgram,
   createFixture,
+  createUncheckedFixture,
   createMovingGit,
   createPermissionGit,
   exists,

@@ -38,6 +38,7 @@ seshx config apply [--layer <file>]... [--var <name>=<value>]... [--drop-include
 seshx config check --layer <file>... [--var <name>=<value>]... [--portable] [--older-coordinators]
 seshx disable [repo-path]
 seshx enable [repo-path]
+seshx draft-checks
 seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
 seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
 seshx commit --message "Implement feature" [--session <session-id>]
