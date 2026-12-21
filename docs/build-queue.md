@@ -147,10 +147,15 @@ and each of its pending steps in `seshx progress` shows
 `waiting for full validation turn (#1 in line, 1/1 running; held by ...)`,
 rewritten at least every 15 seconds. Pending steps are never marked as making
 no progress. The `waitSeconds` deadline restarts whenever a holder finishes,
-this run moves up, or one of the holder's commands starts or finishes, so a
-moving validation never times out its waiters. A single holder command that
-runs longer than `waitSeconds` without finishing can, as with slots; raise
-`--wait-seconds` on machines with very long suites.
+this run moves up, one of the holder's commands starts or finishes, or the
+holder's own [progress record](progress.md) shows new output or CPU growth.
+So a holder running one long test suite that keeps printing or computing never
+times out its waiters, on any platform. A waiter times out only when the holder
+showed none of these for `waitSeconds`; the error then names the holder and
+how long it was quiet, says the holder (not the waiting session) looks stuck,
+and the incident gets that fixed diagnosis (fix scope `environment`) instead of
+an agent investigation. A holder on an older coordinator keeps no readable
+record, so only its commands starting or finishing count for it.
 
 **Cancellation and recovery.** Ctrl+C or SIGTERM removes a waiting turn at once
 and releases a held one after its commands stop. A dead owner's turn is released
