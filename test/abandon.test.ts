@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -100,6 +101,7 @@ async function fixture() {
   git(["add", "base.txt"]);
   git(["commit", "-m", "base"]);
   run(["register"]);
+  await registerFixtureCheck(runtime);
   const recordPath = (id: string) => join(runtime, "sessions", `${id}.json`);
   const raw = (id: string) => readFile(recordPath(id), "utf8");
   const record = async (id: string) => JSON.parse(await raw(id)) as Session;

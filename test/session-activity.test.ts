@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdir,
@@ -222,6 +223,7 @@ async function lifecycleFixture() {
   git(["add", "shared.txt"]);
   git(["commit", "-m", "base"]);
   run(currentCli, ["register"]);
+  await registerFixtureCheck(runtime);
   const recordPath = (id: string) => join(runtime, "sessions", `${id}.json`);
   const record = async (id: string) =>
     JSON.parse(await readFile(recordPath(id), "utf8")) as Session;

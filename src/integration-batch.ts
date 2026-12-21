@@ -7,6 +7,7 @@ import { integrationBatchingSettings } from "./batch-settings.js";
 import { runSetupWithRetry } from "./cache.js";
 import { withDelivery } from "./delivery-policy.js";
 import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
+import { withChecks } from "./checks.js";
 import {
   git,
   hasMergeInProgress,
@@ -603,7 +604,8 @@ async function validateCandidate(
   context: BatchContext,
   assembly: Assembly,
 ): Promise<boolean> {
-  const repository = context.repository;
+  const worktree = await prepareBatchWorktree(context, assembly.commit);
+  const repository = await withChecks(context.repository, worktree);
   const validation = batchValidation(repository, assembly.included);
   // A shared lightweight tier still bypasses: the combined paths matched it.
   // The full fallback, selected for any other combination, always queues.
@@ -613,7 +615,6 @@ async function validateCandidate(
   process.stdout.write(
     `Integration batch ${context.id}: validating ${assembly.included.length} sessions together on ${assembly.commit} (tier ${validation.name}${queueBypass ? "; lightweight, bypasses the build queue" : ""})\n`,
   );
-  const worktree = await prepareBatchWorktree(context, assembly.commit);
   const record = async (
     outcome: "passed" | "failed",
     failure?: ValidationFailure,

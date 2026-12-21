@@ -1,3 +1,4 @@
+import { withChecks } from "./checks.js";
 import { worktreePaths } from "./worktree-location.js";
 import { probeCapabilities, formatCapabilityReport } from "./capabilities.js";
 import {
@@ -283,28 +284,41 @@ async function repositoryChecks(config: Config, cwd: string): Promise<Check[]> {
             "no commands configured; registration found no setup requirement",
           ),
     );
-    checks.push(
-      repository.sourceValidationCommands.length > 0
-        ? pass(
-            `Source validation (${repository.path})`,
-            `${repository.sourceValidationCommands.length} command(s)`,
-          )
-        : fail(
-            `Source validation (${repository.path})`,
-            "no commands configured",
-          ),
-    );
-    checks.push(
-      repository.integrationValidationCommands.length > 0
-        ? pass(
-            `Integration validation (${repository.path})`,
-            `${repository.integrationValidationCommands.length} command(s)`,
-          )
-        : fail(
-            `Integration validation (${repository.path})`,
-            "no commands configured",
-          ),
-    );
+    let validation;
+    try {
+      validation = await withChecks(repository, repository.path);
+    } catch (error) {
+      checks.push(
+        fail(
+          `Validation (${repository.path})`,
+          `no commands configured or invalid checks: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+    }
+    if (validation)
+      checks.push(
+        validation.sourceValidationCommands.length > 0
+          ? pass(
+              `Source validation (${repository.path})`,
+              `${validation.sourceValidationCommands.length} step(s)`,
+            )
+          : warn(
+              `Source validation (${repository.path})`,
+              "no commands configured",
+            ),
+      );
+    if (validation)
+      checks.push(
+        validation.integrationValidationCommands.length > 0
+          ? pass(
+              `Integration validation (${repository.path})`,
+              `${validation.integrationValidationCommands.length} step(s)`,
+            )
+          : warn(
+              `Integration validation (${repository.path})`,
+              "no commands configured",
+            ),
+      );
     checks.push(
       (repository.validationTiers ?? []).length > 0
         ? pass(

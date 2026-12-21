@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdir,
@@ -50,6 +51,7 @@ async function fixture() {
   git(["config", "user.email", "test@example.test"]);
   git(["commit", "--allow-empty", "-m", "base"]);
   run(["register"]);
+  await registerFixtureCheck(runtime);
   const sessions = async (): Promise<Session[]> =>
     Promise.all(
       (await readdir(join(runtime, "sessions")))

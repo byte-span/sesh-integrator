@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { draftChecks } from "./checks.js";
 import { worktreeLocationCommand } from "./worktree-location.js";
 import {
   capabilitiesCommand,
@@ -414,6 +415,12 @@ async function dispatch(
         await reconcileCommand(options.apply, options.path);
         break;
       }
+      case "draft-checks":
+        rejectArguments(args);
+        process.stdout.write(
+          JSON.stringify(await draftChecks(process.cwd()), null, 2) + "\n",
+        );
+        break;
       case "audit-legacy":
         rejectArguments(args);
         await auditLegacyCommand();
@@ -760,6 +767,7 @@ Usage:
   seshx restore --session <session-id>
   seshx incident <ticket-id>
   seshx reconcile [repo-path] [--apply]
+  seshx draft-checks
   seshx audit-legacy
   seshx cleanup-guidance [--apply]
   seshx doctor [--installed | --harness codex|claude|antigravity|grok]
@@ -768,6 +776,7 @@ Usage:
 
 // Commands that manage the skill themselves, or promise to be read-only.
 const noSkillHeal = new Set([
+  "draft-checks",
   "skill",
   "setup",
   "uninstall",

@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { repoId } from "../src/runtime.js";
 import {
@@ -105,6 +106,7 @@ it("registration and auto-configuration preserve opt-outs and skip target creati
 it("blocks all lifecycle commands across linked worktrees and preserves a usable session", async () => {
   const f = await fixture();
   f.run(["register"]);
+  await registerFixtureCheck(f.runtime);
   const linked = join(f.root, "linked");
   f.git(["worktree", "add", "-b", "task", linked]);
   f.run(["begin", "--summary", "preserve session"], linked);
@@ -195,6 +197,7 @@ it("serializes concurrent registration and opt-out without losing either", async
 it("rechecks an opt-out after a waiting integration acquires its lock", async () => {
   const f = await fixture();
   f.run(["register"]);
+  await registerFixtureCheck(f.runtime);
   f.run(["begin", "--summary", "waiting integration"]);
   await writeFile(join(f.repo, "task.txt"), "task\n");
   f.git(["add", "task.txt"]);

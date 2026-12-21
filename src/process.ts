@@ -207,10 +207,18 @@ export async function runValidation(
             : options.sourceReuse?.fingerprints.has(fingerprint)
               ? "source validation"
               : undefined;
-          return planProgressStep(label, validationCommandValue(entry), cwd, {
-            group: group + 1,
-            ...(reused ? { reused } : {}),
-          });
+          const stepLabel = Array.isArray(entry)
+            ? label
+            : (entry.name ?? label);
+          return planProgressStep(
+            stepLabel,
+            validationCommandValue(entry),
+            cwd,
+            {
+              group: group + 1,
+              ...(reused ? { reused } : {}),
+            },
+          );
         },
       ),
     );
@@ -277,7 +285,10 @@ export async function runValidation(
         const outcomes = await Promise.allSettled(
           runnable.map(async (entry) => {
             const command = validationCommandValue(entry);
-            process.stdout.write(`Running validation: ${command.join(" ")}\n`);
+            const name = Array.isArray(entry) ? undefined : entry.name;
+            process.stdout.write(
+              `Running ${name ?? "validation"}: ${command.join(" ")}\n`,
+            );
             await runValidationCommand(entry, cwd, {
               ...options,
               signal,
