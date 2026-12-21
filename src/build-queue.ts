@@ -21,6 +21,7 @@ import {
   processWorkingDirectories,
   type ProcessEntry,
 } from "./process-tree.js";
+import { progressPath, type ProgressRecord } from "./progress.js";
 
 export interface QueueSettings {
   concurrency: number | "auto" | "unlimited";
@@ -57,6 +58,58 @@ export interface ValidationTurnWait {
   position: number;
   capacity: number | "unlimited";
   holders: QueueEntry[];
+}
+/**
+ * The newest sign of progress in a turn holder's live progress record: a step
+ * starting, finishing or writing output, or its processes gaining CPU time.
+ * Null when the holder keeps no readable record of its own (an older
+ * coordinator, another runtime home, or a record left by an earlier command).
+ */
+export async function holderProgressAt(
+  holder: QueueEntry,
+): Promise<number | null> {
+  let record: ProgressRecord;
+  try {
+    record = JSON.parse(
+      await readFile(progressPath(holder.sessionId), "utf8"),
+    ) as ProgressRecord;
+  } catch {
+    return null;
+  }
+  if (
+    record?.pid !== holder.pid ||
+    record.hostname !== holder.hostname ||
+    !Array.isArray(record.steps)
+  )
+    return null;
+  let newest: number | null = null;
+  for (const step of record.steps)
+    for (const at of [
+      step.startedAt,
+      step.finishedAt,
+      step.lastOutputAt,
+      step.liveness?.lastCpuGrowthAt,
+    ]) {
+      const time = at ? Date.parse(at) : NaN;
+      if (Number.isFinite(time) && (newest === null || time > newest))
+        newest = time;
+    }
+  return newest;
+}
+/** `held by A [session, pid] for 12 min; quiet for 15 min` style facts. */
+function describeHolderQuiet(
+  holders: QueueEntry[],
+  progressAt: Map<string, number | null>,
+  now = Date.now(),
+): string {
+  return holders
+    .map((h) => {
+      const at = progressAt.get(h.id);
+      return at === null || at === undefined
+        ? `${stripVTControlCharacters(h.label)} [${stripVTControlCharacters(h.sessionId)}] keeps no readable progress record, so only its commands starting or finishing count`
+        : `${stripVTControlCharacters(h.label)} [${stripVTControlCharacters(h.sessionId)}] had no output, no CPU growth and no command start or finish for ${Math.round((now - at) / 1000)}s`;
+    })
+    .join("; ");
 }
 /**
  * A lightweight command running without a slot (bypassBuildQueue). Kept in
@@ -633,6 +686,7 @@ export async function acquireValidationTurn(
   const waitMs = settings.waitSeconds * 1000;
   let deadline = Date.now() + waitMs;
   let seen = new Set<string>();
+  let progressAt = new Map<string, number | null>();
   let lastPosition = Infinity;
   let announced = "";
   try {
@@ -669,8 +723,27 @@ export async function acquireValidationTurn(
             ...holders.map((h) => h.id),
             ...slots.map((s) => `${s.id}:${s.state}`),
           ]);
+          // A holder running one long command (a whole test suite) starts and
+          // finishes nothing for a long time; its output and CPU time, kept
+          // in its progress record on every platform, are its progress.
+          let holderMoved = false;
+          const nextProgressAt = new Map<string, number | null>();
+          for (const h of holders) {
+            const at = await holderProgressAt(h);
+            nextProgressAt.set(h.id, at);
+            // Seen before (so not the first look) and newer than then.
+            if (
+              progressAt.has(h.id) &&
+              at !== null &&
+              at > (progressAt.get(h.id) ?? -Infinity)
+            )
+              holderMoved = true;
+          }
+          progressAt = nextProgressAt;
           const progressed =
-            position < lastPosition || [...seen].some((id) => !current.has(id));
+            holderMoved ||
+            position < lastPosition ||
+            [...seen].some((id) => !current.has(id));
           seen = current;
           lastPosition = position;
           const capacity: ValidationTurnWait["capacity"] =
@@ -704,7 +777,7 @@ export async function acquireValidationTurn(
       if (result.progressed) deadline = Date.now() + waitMs;
       else if (Date.now() >= deadline)
         throw new Error(
-          `Timed out after ${settings.waitSeconds}s waiting for a full validation turn without progress (#${result.wait.position}; held by ${describeTurnHolders(result.wait.holders)}): no validation finished, none of its commands started or finished, and this request did not move up. Run seshx queue status to inspect them; raise the limit with seshx queue configure --wait-seconds <1-86400>. Queue: ${root}`,
+          `Timed out after ${settings.waitSeconds}s waiting for a full validation turn without progress (#${result.wait.position}; held by ${describeTurnHolders(result.wait.holders)}): ${describeHolderQuiet(result.wait.holders, progressAt)}, no validation finished, and this request did not move up. The holder looks stuck, not this session: inspect it with seshx progress --session <its session> and seshx queue status, and stop it if it is hung; raise the limit with seshx queue configure --wait-seconds <1-86400>. Queue: ${root}`,
         );
       await delay(250, undefined, { signal });
     }

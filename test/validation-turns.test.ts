@@ -19,9 +19,11 @@ import { runRequiredCommands, runValidation } from "../src/process.js";
 import {
   bindProgressSession,
   finishProgress,
+  planProgressStep,
   readProgress,
   startProgress,
 } from "../src/progress.js";
+import { queueWaitDiagnosis } from "../src/incident.js";
 import { queueWorkerCeiling } from "../src/worker-budget.js";
 
 // test/queue-isolation.ts gives each test its own queue (2 slots, 30 s wait)
@@ -219,6 +221,72 @@ describe("full validation turns", () => {
     expect((await turns()).map((e) => e.sessionId)).toEqual(["holder"]);
     await releaseBuildSlot(holder);
   }, 20_000);
+
+  it("counts a long holder command's output as progress, and names a stuck holder when it times out", async () => {
+    // BYT-349: one long command (a whole test suite) holds the turn far past
+    // waitSeconds and starts or finishes nothing, but keeps printing.
+    await useDefaultTurns();
+    await writeFile(
+      join(queueRoot(), "config.json"),
+      JSON.stringify({ concurrency: 2, waitSeconds: 2 }),
+    );
+    vi.stubEnv("SESH_INTEGRATOR_HOME", await temporary("sesh-turns-rec-"));
+    const cwd = await temporary("sesh-turns-long-");
+    startProgress("validate");
+    bindProgressSession("holder");
+    const step = planProgressStep("source validation", ["pnpm", "test"], cwd)!;
+    const holder = await acquireValidationTurn(
+      cwd,
+      "source validation",
+      "holder",
+      new AbortController().signal,
+    );
+    // No PID: CPU sampling of this test process would count as progress.
+    step.running(undefined);
+    const waiter = acquireValidationTurn(
+      cwd,
+      "source validation",
+      "waiter",
+      new AbortController().signal,
+    );
+    let outcome: unknown;
+    void waiter.then(
+      (lease) => (outcome = lease),
+      (error: unknown) => (outcome = error),
+    );
+    // More than twice waitSeconds of output only: the waiter keeps waiting.
+    const started = Date.now();
+    while (Date.now() - started < 5000) {
+      step.output(`test ${Date.now()} passed\n`);
+      await sleep(200);
+    }
+    expect(outcome).toBeUndefined();
+
+    // The holder goes quiet: the waiter times out, naming it and the cause.
+    await expect(waiter).rejects.toThrow(
+      /Timed out after 2s waiting for a full validation turn without progress \(#1; held by source validation \[holder, pid \d+\]\): source validation \[holder\] had no output, no CPU growth and no command start or finish for \d+s, no validation finished, and this request did not move up\. The holder looks stuck, not this session/,
+    );
+    const reason = String((outcome as Error).message);
+    expect(queueWaitDiagnosis(reason)).toMatchObject({
+      category: "build-queue-wait",
+      fixScope: "environment",
+      diagnosis: expect.stringContaining("held by source validation [holder"),
+    });
+
+    // A waiter behind a moving holder starts once the turn frees.
+    const next = acquireValidationTurn(
+      cwd,
+      "source validation",
+      "next",
+      new AbortController().signal,
+    );
+    await until(async () =>
+      (await turns()).some((e) => e.sessionId === "next"),
+    );
+    step.output("still running\n");
+    await releaseBuildSlot(holder);
+    await releaseBuildSlot(await next);
+  }, 30_000);
 
   it("releases a dead holder's turn and removes a cancelled waiter", async () => {
     await useDefaultTurns();
