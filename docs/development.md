@@ -247,12 +247,14 @@ It accepts an alternate destination for testing:
 
 Installed copies record `managed-version`, the `package.json` version. Normal
 runs replace only copies with an older version, so a skill change that keeps the
-version never reaches installed copies. When you change anything under
-`skill/sesh-integrator-workflow/`:
+version never reaches installed copies. Complete all three steps before
+committing any change under `skill/sesh-integrator-workflow/`.
 
 1. Bump `version` in `package.json`.
 2. Append `{ version, hash }` to `SKILL_RELEASES` in
    `test/workflow-policy.test.ts`. The failing test prints the new hash.
+3. Run `corepack pnpm exec vitest run test/workflow-policy.test.ts` and
+   confirm the version and hash match.
 
 `src/skill-contract.mjs` is a verbatim copy of the shared contract; change it
 only by adopting a new contract version, and keep

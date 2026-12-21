@@ -986,11 +986,12 @@ it("closes a conflicted session superseded by a re-land and restores its recover
   );
   f.git(["add", "TASKS.json"]);
   f.git(["commit", "-m", "tasks"]);
-  const change = (worktree: string, contents: string, message: string) => {
-    execFileSync(process.execPath, [
-      "-e",
-      `require("fs").writeFileSync(${JSON.stringify(join(worktree, "base.txt"))}, ${JSON.stringify(contents)})`,
-    ]);
+  const change = async (
+    worktree: string,
+    contents: string,
+    message: string,
+  ) => {
+    await writeFile(join(worktree, "base.txt"), contents);
     f.git(["add", "base.txt"], worktree);
     f.run(["commit", "--message", message], worktree);
     f.run(["validate"], worktree);
@@ -1011,8 +1012,8 @@ it("closes a conflicted session superseded by a re-land and restores its recover
     );
   const other = await f.begin("Other");
   const original = await f.begin("Original");
-  change(other.worktreePath, "other\n", "Other");
-  change(original.worktreePath, "original\n", "Original");
+  await change(other.worktreePath, "other\n", "Other");
+  await change(original.worktreePath, "original\n", "Original");
   integrate(other.worktreePath, "T-1: Other rollout");
   integrate(original.worktreePath, "T-1: Configure the original rollout", 1);
   const conflicted = await f.record(original.id);
@@ -1023,7 +1024,7 @@ it("closes a conflicted session superseded by a re-land and restores its recover
   expect(conflicted.recoveryBundle?.state).toBe("open");
   // The work is re-landed by a new session instead of resuming the conflict.
   const reland = await f.begin("Re-land original");
-  change(reland.worktreePath, "other\noriginal\n", "Re-land");
+  await change(reland.worktreePath, "other\noriginal\n", "Re-land");
   integrate(reland.worktreePath, "T-1: Configure the re-landed rollout");
   const relanded = await f.record(reland.id);
   expect(relanded.status).toBe("succeeded");
