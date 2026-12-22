@@ -287,4 +287,51 @@ describe.sequential("sesh-integrator repository workflow", () => {
       Object.assign(process.env, previousEnvironment);
     }
   });
+
+  it("fetches a production branch that moved past the local clone before checking history (BYT-384)", async () => {
+    const fixture = await createFixture();
+    const remote = join(fixture.root, "remote.git");
+    git(fixture.root, "init", "--bare", remote);
+    git(fixture.repo, "remote", "add", "origin", remote);
+    const head = git(fixture.repo, "rev-parse", "main");
+    git(fixture.repo, "push", "origin", "main");
+    // Another clone advances the remote's main; this clone never fetches it.
+    const other = join(fixture.root, "other");
+    git(fixture.root, "clone", "--branch", "main", remote, other);
+    git(other, "config", "user.name", "Remote User");
+    git(other, "config", "user.email", "remote@example.com");
+    commitFile(other, "moved.txt", "moved\n", "main moved on");
+    git(other, "push", "origin", "main");
+    const moved = git(other, "rev-parse", "HEAD");
+    expect(() => git(fixture.repo, "cat-file", "-e", moved)).toThrow();
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].targetBranch = "dev";
+      config.repositories[0].promotion = {
+        type: "pull-request",
+        productionBranch: "main",
+      };
+    });
+    const config = JSON.parse(
+      await readFile(join(fixture.runtime, "config.json"), "utf8"),
+    );
+    const fake = await createFakeGh(fixture);
+    const previousEnvironment = { ...process.env };
+    Object.assign(process.env, fake.env);
+    try {
+      await expect(
+        promoteByPullRequest(config.repositories[0], {
+          id: "moved-base",
+          branch: "codex/moved-base",
+          promotedCommit: head,
+          completionSummary: "already shipped",
+        } as any),
+      ).resolves.toBeUndefined();
+      expect(await readFile(fake.log, "utf8")).not.toContain("pr create");
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (!(key in previousEnvironment)) delete process.env[key];
+      }
+      Object.assign(process.env, previousEnvironment);
+    }
+  });
 });
