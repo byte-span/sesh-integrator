@@ -2,11 +2,13 @@ import { join } from "node:path";
 import { CodedError } from "./delivery-policy.js";
 import { withCleanup } from "./file-lock.js";
 import {
+  fetchRemoteBranchTip,
   hasMergeInProgress,
   inspectGit,
   isTargetClean,
   listWorktrees,
   refCommit,
+  remoteTipSource,
 } from "./git.js";
 import { acquireRepoLock, releaseRepoLock } from "./lock.js";
 import { run } from "./process.js";
@@ -85,27 +87,20 @@ async function syncLocked(
       "fetch_failed",
       `Could not inspect ${remote}/${branch}: ${(advertised.stderr || advertised.stdout).trim()}`,
     );
-  const fetched = await run("git", ["fetch", "--no-tags", remote, ref], {
-    cwd: repository.path,
-  });
-  if (fetched.code !== 0)
+  const fetched = await fetchRemoteBranchTip(repository.path, remote, branch);
+  if (!fetched.ok)
     throw new CodedError(
       "fetch_failed",
-      `Could not fetch ${remote}/${branch}: ${(fetched.stderr || fetched.stdout).trim()}`,
+      `Could not fetch ${remote}/${branch}: ${fetched.detail}`,
     );
-  const remoteCommit = await refCommit(repository.path, "FETCH_HEAD");
-  if (!remoteCommit)
-    throw new CodedError(
-      "fetch_failed",
-      `Fetched ${remote}/${branch} but could not resolve FETCH_HEAD`,
-    );
+  const remoteCommit = fetched.commit;
   if (before === remoteCommit) return unchanged("up-to-date", remote);
   if (before && (await isAncestor(repository.path, remoteCommit, before)))
     return unchanged("local-ahead", remote);
   if (before && !(await isAncestor(repository.path, before, remoteCommit)))
     throw new CodedError(
       "target_diverged",
-      `Local ${branch} at ${before} and ${remote}/${branch} at ${remoteCommit} have diverged; nothing was changed. Reconcile ${branch} manually (never reset or force) and retry`,
+      `Local ${branch} at ${before} and ${remote}/${branch} at ${remoteCommit} have diverged; nothing was changed. Reconcile ${branch} manually (never reset or force) and retry. ${remoteTipSource(remote, branch)}`,
     );
 
   const holders = (await listWorktrees(repository.path)).filter(

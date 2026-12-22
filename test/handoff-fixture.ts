@@ -187,6 +187,45 @@ process.exit(result.status == null ? 1 : result.status);
   };
 }
 
+/**
+ * A git whose every fetch is followed, before the caller can read anything,
+ * by another tool's fetch of `main` in the same repository, as the Delly
+ * worker's `fetchBranch` did on mac-w-dly-111 (BYT-380). That second fetch
+ * rewrites FETCH_HEAD with main's tip.
+ */
+async function createConcurrentFetchGit(
+  fixture: Fixture,
+  baseEnv: NodeJS.ProcessEnv,
+): Promise<{ env: NodeJS.ProcessEnv; log: string }> {
+  const bin = join(fixture.root, "concurrent-fetch-git-bin");
+  const log = join(fixture.root, "concurrent-fetch.log");
+  await mkdir(bin, { recursive: true });
+  const executable = join(bin, "git");
+  await writeFile(
+    executable,
+    `#!/usr/bin/env node
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const result = spawnSync(${JSON.stringify(realGitPath())}, args, { cwd: process.cwd(), stdio: "inherit" });
+if (args[0] === "fetch" && result.status === 0) {
+  const other = spawnSync(${JSON.stringify(realGitPath())}, ["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"], { cwd: process.cwd(), stdio: "ignore" });
+  fs.appendFileSync(process.env.FAKE_CONCURRENT_FETCH_LOG, args.join(" ") + " -> " + other.status + "\\n");
+}
+process.exit(result.status == null ? 1 : result.status);
+`,
+  );
+  await chmod(executable, 0o755);
+  return {
+    log,
+    env: {
+      ...baseEnv,
+      PATH: [bin, baseEnv.PATH ?? process.env.PATH ?? ""].join(delimiter),
+      FAKE_CONCURRENT_FETCH_LOG: log,
+    },
+  };
+}
+
 function commitFile(
   worktree: string,
   name: string,
@@ -485,6 +524,7 @@ export {
   createFakeSigningProgram,
   createFixture,
   createUncheckedFixture,
+  createConcurrentFetchGit,
   createMovingGit,
   createPermissionGit,
   exists,
