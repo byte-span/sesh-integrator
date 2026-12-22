@@ -165,6 +165,44 @@ new commands until the normal [orphan recovery](#cancellation-and-recovery).
 **Older pinned coordinators** do not read `heavy.json` or take turns; their
 validations only use slots.
 
+### Systems sharing one computer
+
+A Windows host and its WSL guest have separate queues: separate runtime homes,
+and loopback ports that may not reach each other. So two full validations, one
+on each, could still run at once on the same CPU and memory. A caller that
+schedules work on such a computer sets `BUILD_HOST_QUEUE` for every
+participant:
+
+```json
+{ "root": "<absolute shared folder>", "id": "<participant>", "guest": false }
+```
+
+Each system uses its own absolute path to the same folder (for example
+`C:\...\host-queue` and `/mnt/c/.../host-queue`). The caller keeps load
+readings there: `host.json` for the physical computer and `<participant>.json`
+for each participant, each `{ "at": <ms>, "busy": null | "<reason>" }`,
+refreshed every few seconds. An exclusively created `admitting` directory
+serializes changes.
+
+After a run takes this system's own turn, it also takes the folder's single
+`build-slot.json` turn. It waits while another participant holds it, while
+`host.json` (and, for `guest: true`, its own reading) is missing, older than
+15 seconds or `busy`. A turn already held is never taken back when the
+computer gets busy: only its holder releases it. The holder rewrites the turn
+every 5 seconds; a turn not rewritten for 60 seconds, or whose holder process
+on the same system is gone, is free again.
+
+Pending steps show
+`waiting for shared machine validation turn (held by <label> [<session>, pid <n>] on <participant>)`
+or `(physical computer <reason>)`. A holder refreshing its turn or fresh busy
+readings restart the `waitSeconds` deadline; stale readings or an `admitting`
+directory that stays busy do not, and the error then says to check the service
+that writes the readings. If a crash leaves `admitting` behind, stop every
+participant, check that none is admitting, and remove only that empty directory.
+
+Without `BUILD_HOST_QUEUE` nothing changes. An invalid value stops full
+validations with an error.
+
 ## Lightweight commands
 
 A `TASKS.json`-only change should not wait minutes behind full test suites for
