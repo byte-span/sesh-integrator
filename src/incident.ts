@@ -249,6 +249,49 @@ function fallbackDiagnosis(
   return { ...base, diagnosis: cause.join(" "), proposedFix: fix.join(" ") };
 }
 
+/**
+ * A build-queue wait that timed out has a known cause: another session held
+ * the slot or turn and showed no progress. Neither this session's code nor
+ * its workflow instructions caused it, so no agent guesses at one.
+ */
+export function queueWaitDiagnosis(error: string): Diagnosis | undefined {
+  const turn =
+    /Timed out after (\d+)s waiting for a full validation turn without progress \(#\d+; held by (.+?)\): (.+?), no validation finished/.exec(
+      error,
+    );
+  if (turn)
+    return {
+      category: "build-queue-wait",
+      confidence: "high",
+      fixScope: "environment",
+      diagnosis: oneLine(
+        `This session waited ${turn[1]}s for the machine's full validation turn, held by ${turn[2]}, which made no progress: ${turn[3]}. This session's own work did not fail.`,
+        300,
+      ),
+      proposedFix: oneLine(
+        `Check the holder with seshx progress --session <its session>; if it is hung, stop it, then resume this session. If it is only slow, resume this session (or raise seshx queue configure --wait-seconds).`,
+        500,
+      ),
+    };
+  const slot =
+    /Timed out after (\d+)s without build queue progress \(([^)]*)\)/.exec(
+      error,
+    );
+  if (slot)
+    return {
+      category: "build-queue-wait",
+      confidence: "high",
+      fixScope: "environment",
+      diagnosis: oneLine(
+        `This session waited ${slot[1]}s for a build queue slot (${slot[2]}) while no running command finished. This session's own work did not fail.`,
+        300,
+      ),
+      proposedFix:
+        "Check the running commands with seshx queue status; stop one that is hung, then resume this session. If they are only slow, resume this session (or raise seshx queue configure --wait-seconds).",
+    };
+  return undefined;
+}
+
 async function investigateFailure(
   session: Session,
   error: string,
@@ -272,6 +315,8 @@ async function investigateFailure(
       investigationError,
     };
   };
+  const queued = queueWaitDiagnosis(error);
+  if (queued) return { ...queued, investigationSource: "known" };
   if (process.env.PARALLEL_INTEGRATOR_TEST_INCIDENT_FALLBACK === "1")
     return fallback("Agent investigation disabled by test harness");
   let retried = false;

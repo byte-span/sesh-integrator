@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdir,
@@ -156,12 +157,22 @@ it("waits for the session record lock and serializes competing heartbeat writes"
   const pending = recordSessionActivity(session.id).finally(() => {
     settled = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(settled).toBe(false);
-  expect(await readSession(session.id)).toEqual(before);
-  await rm(lock);
-  const touched = (await pending)!;
-  expect(Date.parse(touched.lastActivityAt!)).toBeGreaterThan(
+  // Observe rejection immediately, even during the simulated lock hold.
+  const [heartbeat, hold] = await Promise.allSettled([
+    pending,
+    (async () => {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(settled).toBe(false);
+        expect(await readSession(session.id)).toEqual(before);
+      } finally {
+        await rm(lock);
+      }
+    })(),
+  ]);
+  if (heartbeat.status === "rejected") throw heartbeat.reason;
+  if (hold.status === "rejected") throw hold.reason;
+  expect(Date.parse(heartbeat.value!.lastActivityAt!)).toBeGreaterThan(
     Date.parse(before.lastActivityAt!),
   );
 
@@ -222,6 +233,7 @@ async function lifecycleFixture() {
   git(["add", "shared.txt"]);
   git(["commit", "-m", "base"]);
   run(currentCli, ["register"]);
+  await registerFixtureCheck(runtime);
   const recordPath = (id: string) => join(runtime, "sessions", `${id}.json`);
   const record = async (id: string) =>
     JSON.parse(await readFile(recordPath(id), "utf8")) as Session;

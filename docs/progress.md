@@ -174,6 +174,8 @@ it starts):
 - `reused`: `validation cache` or `source validation` when the step passed by
   reusing an earlier result without running.
 - `attempt`: run count; transient retries rerun the same step.
+- Named checks use the name from `checks.json` as their `label`, including
+  parallel and cached steps. Legacy commands keep the phase label.
 - `label` is `setup retry` for a dependency install seshx reruns before
   validating, because the earlier install failed, never completed or no longer
   matches the lockfile. It is its own step, after the failed `setup command`

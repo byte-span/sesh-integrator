@@ -1,6 +1,7 @@
 export type Command = [string, ...string[]];
 
 export interface ValidationCommandSpec {
+  name?: string;
   command: Command;
   resources?: {
     shared?: string[];
@@ -558,7 +559,8 @@ export interface Incident {
   diagnosis: string;
   proposedFix: string;
   fixScope: "instructions" | "project" | "environment" | "user-state";
-  investigationSource: "agent" | "fallback";
+  /** `known`: a failure with a fixed diagnosis (a build-queue wait timeout), not investigated. */
+  investigationSource: "agent" | "fallback" | "known";
   investigationError?: string;
   /**
    * Files the failure names (failing test files and failure locations),

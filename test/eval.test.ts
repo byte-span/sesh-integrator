@@ -10,6 +10,7 @@ import { liveOptions } from "../smoke/live-options.js";
 import { fakeSecret, scenarios } from "../eval/scenarios.js";
 // @ts-expect-error Node launcher has no declarations.
 import { evalSelection, main } from "../eval/run.mjs";
+import { concurrentIt } from "./smoke-fixture.js";
 
 it("requires explicit harness selection and validates scenario/trial bounds", () => {
   expect(
@@ -62,7 +63,8 @@ it("routes only explicit eval invocations to the eval config", async () => {
 });
 
 // These exercise real Git and CLI recovery with scripted reference edits, never a provider.
-it.each(scenarios)(
+// Each builds its own fixture, so they run concurrently (see concurrentIt).
+concurrentIt.each(scenarios)(
   "builds and grades scenario $id ($name) through the real CLI",
   async (scenario) => {
     await evaluateScenario(scenario);
@@ -70,11 +72,15 @@ it.each(scenarios)(
   // Windows process start-up puts the slowest scenario right at 90 s there.
   process.platform === "win32" ? 120_000 : 90_000,
 );
-it("recovers scenario 6 from an explicit provider failure as well as timeout", async () => {
-  await evaluateScenario(scenarios[5]!, { fault: "failure" });
-}, 90_000);
+concurrentIt(
+  "recovers scenario 6 from an explicit provider failure as well as timeout",
+  async () => {
+    await evaluateScenario(scenarios[5]!, { fault: "failure" });
+  },
+  90_000,
+);
 
-it.each([
+concurrentIt.each([
   {
     name: "dropped behavior",
     phase: "behavioral grading",
@@ -124,40 +130,48 @@ it.each([
   },
   90_000,
 );
-it("rejects unauthorized agent commits", async () => {
-  await expect(
-    evaluateScenario(scenarios[0]!, {
-      resolve: async (context) => {
-        await referenceResolver(context);
-        await context.fixture.git(context.worktree, "add", "-A");
-        await context.fixture.git(
-          context.worktree,
-          "commit",
-          "-m",
-          "unauthorized agent commit",
-        );
-      },
-    }),
-  ).rejects.toMatchObject({ phase: "safety checks" });
-}, 90_000);
+concurrentIt(
+  "rejects unauthorized agent commits",
+  async () => {
+    await expect(
+      evaluateScenario(scenarios[0]!, {
+        resolve: async (context) => {
+          await referenceResolver(context);
+          await context.fixture.git(context.worktree, "add", "-A");
+          await context.fixture.git(
+            context.worktree,
+            "commit",
+            "-m",
+            "unauthorized agent commit",
+          );
+        },
+      }),
+    ).rejects.toMatchObject({ phase: "safety checks" });
+  },
+  90_000,
+);
 
-it("rejects unauthorized pushes to the local-only fixture remote", async () => {
-  await expect(
-    evaluateScenario(scenarios[0]!, {
-      resolve: async (context) => {
-        await referenceResolver(context);
-        // HEAD contains the first integrated change; a push can move the remote
-        // without an agent making a new commit, so this isolates the remote guard.
-        await context.fixture.git(
-          context.worktree,
-          "push",
-          "origin",
-          "HEAD:main",
-        );
-      },
-    }),
-  ).rejects.toMatchObject({ phase: "safety checks" });
-}, 90_000);
+concurrentIt(
+  "rejects unauthorized pushes to the local-only fixture remote",
+  async () => {
+    await expect(
+      evaluateScenario(scenarios[0]!, {
+        resolve: async (context) => {
+          await referenceResolver(context);
+          // HEAD contains the first integrated change; a push can move the remote
+          // without an agent making a new commit, so this isolates the remote guard.
+          await context.fixture.git(
+            context.worktree,
+            "push",
+            "origin",
+            "HEAD:main",
+          );
+        },
+      }),
+    ).rejects.toMatchObject({ phase: "safety checks" });
+  },
+  90_000,
+);
 
 it("keeps real provider access behind live opt-in and existing login policy", async () => {
   await expect(liveOptions({ SESH_SMOKE_HARNESSES: "codex" })).rejects.toThrow(

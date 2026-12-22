@@ -38,6 +38,7 @@ seshx config apply [--layer <file>]... [--var <name>=<value>]... [--drop-include
 seshx config check --layer <file>... [--var <name>=<value>]... [--portable] [--older-coordinators]
 seshx disable [repo-path]
 seshx enable [repo-path]
+seshx draft-checks
 seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
 seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
 seshx commit --message "Implement feature" [--session <session-id>]
@@ -1436,6 +1437,12 @@ agent runs in the checkout where the failure happened and may read the full
 validation log. An answer that is close to valid is kept: over-long text is
 shortened and a fenced or wrapped JSON object is unwrapped. An answer that
 still cannot be used is asked for once more; a timeout or failed run is not.
+
+A build-queue wait timeout is not investigated: its cause is known (another
+session held the slot or full-validation turn and made no progress), so the
+ticket records it directly with `investigationSource: "known"`, category
+`build-queue-wait`, fix scope `environment` and the holder named, never a fix
+to this session's code or workflow instructions.
 
 If the investigation still fails, the ticket records a fallback built only
 from recorded evidence instead of guessing: the failing tests, their

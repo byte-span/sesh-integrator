@@ -1,4 +1,5 @@
 // @slow-test (see docs/development.md, "Test tiers")
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmod,
@@ -210,6 +211,7 @@ else process.exit(2);
     git(["fetch", "--quiet", "origin"]);
   }
   ok(["register"]);
+  await registerFixtureCheck(runtime);
   return {
     root,
     repo,

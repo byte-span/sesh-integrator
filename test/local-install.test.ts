@@ -1,5 +1,6 @@
 // @slow-test (see docs/development.md, "Test tiers")
 // @covers scripts/install-local.mjs
+import { registerFixtureCheck } from "./fixture-validation.js";
 import { harnessHomeEnv } from "./harness-env.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -89,6 +90,7 @@ async function fixture() {
   git("add", ".");
   git("commit", "-m", "base");
   cli(["register"]);
+  await registerFixtureCheck(runtime);
   cli(["begin", "--summary", "local installation fixture"]);
   const name = (await readdir(join(runtime, "sessions"))).find((n) =>
     n.endsWith(".json"),

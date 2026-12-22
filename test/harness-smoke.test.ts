@@ -3,15 +3,16 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect } from "vitest";
 import { harnesses } from "../src/harness.js";
 import {
+  concurrentIt,
   conflictingSmoke,
   registerSmoke,
   smokeFixture,
 } from "./smoke-fixture.js";
 
-it.each(
+concurrentIt.each(
   harnesses.flatMap((harness) =>
     ["failure", "timeout"].map((fault) => ({ harness, fault })),
   ),

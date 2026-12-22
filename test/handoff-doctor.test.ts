@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   cli,
-  createFixture,
+  createUncheckedFixture as createFixture,
   exists,
   managedBlock,
   removeTemporaryRoots,

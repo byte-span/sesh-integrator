@@ -17,6 +17,7 @@ import type { Command, RepositoryConfig, ValidationStep } from "./types.js";
 export const BUILT_IN_VALIDATION_FILE_PATHS: readonly string[] = [
   // JavaScript and TypeScript packages, workspaces and package managers.
   ...[
+    "checks.json",
     "package.json",
     "package-lock.json",
     "npm-shrinkwrap.json",

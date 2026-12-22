@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
-  FULL_SUITE_TRIGGERS,
+  CORE_SLOW_TESTS,
+  CORE_TRIGGERS,
   REPOSITORY_ROOT,
   changedFiles,
   globToRegExp,
@@ -77,26 +78,45 @@ it("runs every quick test plus only the slow tests related to the change", () =>
   expect(slow(["README.md", "test/removed.test.ts"])).toEqual([]);
 });
 
-it("runs the full suite for risky, unmapped or unknown changes and in CI", () => {
+it("adds the core slow tests for shared or unmapped changes", () => {
+  const root = layout(REPOSITORY);
+  const core = ["test/other.test.ts", "test/alpha.test.ts"];
+  const plan = (changed) => planRun([], {}, { root, changed, core });
+
+  const handoff = plan(["README.md", "src/handoff.ts", "src/alpha.ts"]);
+  expect(handoff).toMatchObject({
+    tier: "core",
+    reason: "src/handoff.ts is handoff or recovery code",
+    core: ["test/other.test.ts"],
+    slow: [{ path: "test/alpha.test.ts", cause: "src/alpha.ts" }],
+    skipped: 3,
+  });
+  expect(handoff.vitestArgs).toEqual([
+    "test/quick.test.ts",
+    "test/other.test.ts",
+    "test/alpha.test.ts",
+  ]);
+  expect(plan(["src/validation-output.ts"]).reason).toBe(
+    "src/validation-output.ts is validation code",
+  );
+  expect(plan(["src/lock.ts"]).reason).toBe("src/lock.ts is locking code");
+  expect(plan(["vitest.config.ts"]).reason).toBe(
+    "vitest.config.ts changes how tests build or run",
+  );
+  expect(plan(["src/unmapped.ts"])).toMatchObject({
+    tier: "core",
+    reason: "no test is mapped to src/unmapped.ts",
+  });
+});
+
+it("runs the full suite for unknown changes, in CI and on request", () => {
   const root = layout(REPOSITORY);
   const reason = (changed, { argv = [], env = {} } = {}) => {
     const plan = planRun(argv, env, { root, changed });
     return plan.tier === "full" ? plan.reason : plan.tier;
   };
 
-  expect(reason(["README.md", "src/handoff.ts"])).toBe(
-    "src/handoff.ts is handoff or recovery code",
-  );
-  expect(reason(["src/validation-output.ts"])).toBe(
-    "src/validation-output.ts is validation code",
-  );
-  expect(reason(["src/lock.ts"])).toBe("src/lock.ts is locking code");
-  expect(reason(["vitest.config.ts"])).toBe(
-    "vitest.config.ts changes how tests build or run",
-  );
-  expect(reason(["src/unmapped.ts"])).toBe(
-    "no test is mapped to src/unmapped.ts",
-  );
+  expect(reason(["src/handoff.ts"], { argv: ["--full"] })).toBe("requested");
   expect(reason([])).toBe("no changes were found against the base");
   expect(reason(["README.md"], { env: { CI: "true" } })).toBe(
     "CI runs every test",
@@ -124,8 +144,9 @@ it("finds committed, uncommitted and untracked changes since the nearest base", 
   const git = (...args) =>
     execFileSync(
       "git",
-      ["-c", "user.name=Tier Test", "-c", "user.email=tier@example.com"]
-        .concat(args),
+      ["-c", "user.name=Tier Test", "-c", "user.email=tier@example.com"].concat(
+        args,
+      ),
       { cwd: root, encoding: "utf8", windowsHide: true },
     );
   git("init", "-q", "-b", "main");
@@ -154,7 +175,7 @@ it("finds committed, uncommitted and untracked changes since the nearest base", 
   ]);
 });
 
-it("keeps every @covers glob and full-suite trigger pointing at real files", () => {
+it("keeps every @covers glob, core trigger and core test pointing at real files", () => {
   const files = listFiles(REPOSITORY_ROOT);
   const matches = (glob) => files.some((file) => globToRegExp(glob).test(file));
   const tests = scanTests(REPOSITORY_ROOT);
@@ -167,10 +188,14 @@ it("keeps every @covers glob and full-suite trigger pointing at real files", () 
     ),
   ).toEqual([]);
   expect(
-    FULL_SUITE_TRIGGERS.flatMap((group) => group.paths).filter(
+    CORE_TRIGGERS.flatMap((group) => group.paths).filter(
       (path) => !matches(path),
     ),
   ).toEqual([]);
+  const slow = new Set(
+    tests.filter((test) => test.slow).map((test) => test.path),
+  );
+  expect(CORE_SLOW_TESTS.filter((path) => !slow.has(path))).toEqual([]);
   expect(tests.find((test) => test.path === "test/handoff.test.ts")?.slow).toBe(
     true,
   );

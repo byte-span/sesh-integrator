@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, unlink } from "node:fs/promises";
 import { hostname } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 
 export interface FileLock {
   path: string;
@@ -15,6 +16,21 @@ function code(error: unknown): string | undefined {
     : undefined;
 }
 
+// On Windows an unlink in progress can briefly deny creation of the next
+// owner's file. Always retry with exclusive creation and surface persistent
+// permission errors instead of reporting them as a held lock.
+async function openExclusive(path: string) {
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      return await open(path, "wx", 0o600);
+    } catch (error) {
+      if (process.platform !== "win32" || code(error) !== "EPERM" || wait > 80)
+        throw error;
+      await delay(wait);
+    }
+  }
+}
+
 /** Use the legacy directory pathname: mkdir and open(wx) exclude each other. */
 export async function tryFileLock(
   path: string,
@@ -22,7 +38,7 @@ export async function tryFileLock(
 ): Promise<FileLock | undefined> {
   let file;
   try {
-    file = await open(path, "wx", 0o600);
+    file = await openExclusive(path);
   } catch (error) {
     if (code(error) === "EEXIST" || code(error) === "EISDIR") return;
     throw error;

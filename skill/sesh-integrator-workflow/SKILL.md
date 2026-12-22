@@ -222,6 +222,22 @@ workflow duties, not a new daemon or automatic cleanup performed by `integrate`.
 
 ## Validation scope
 
+Inspect root `checks.json` first. Its named source and integration plans and
+path tiers override registered validation lists. Update it in the same change
+when adding or changing languages, test frameworks, linters, formatters or
+build tools. Without a file, existing registered checks still work. If neither
+exists, run `seshx draft-checks` at the root, review the proposed commands and
+parallel groups, and commit the reviewed file with the change. See
+`docs/configuration.md` in sesh-integrator for the format.
+
+Check which tree supplies the plan before relying on a `checks.json` edit.
+This CLI reads the source worktree for source checks and the merged tree for
+integration checks. If a delivery worker uses the base branch's plan, the edit
+only takes effect there after it merges. Land the mapping first, then retry
+the blocked session against the updated base. Verify the command in the log.
+Follow package scripts through to their dependencies and keep Docker-only
+tests out of plans for workers without Docker.
+
 This workflow owns the general policy. Repository instructions should retain
 only concrete validation commands, path lists and genuine project exceptions;
 do not copy this policy into each project or independently maintained global

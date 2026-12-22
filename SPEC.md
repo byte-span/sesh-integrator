@@ -384,6 +384,12 @@ its `integrationBranch` already equals `defaultBranch` or the effective global
 target. That historical state is ambiguous and must be rejected with a
 migration message rather than guessed.
 
+The root [checks.json](docs/configuration.md#named-checks) takes precedence over
+registered validation plans and tiers. Read it from each tree under validation,
+including merged batches and recovery. Reject invalid files or missing checks
+without a compatible registration. Report declared names for parallel and serial
+steps. Only `seshx draft-checks` suggests a file, writing the proposal to stdout.
+
 When `--auto-config` is present, detect setup commands without executing them.
 Prefer an executable `scripts/bootstrap`, `scripts/setup`, or `bin/setup`, then detect common
 language lockfiles. Also inspect root `package.json` scripts. Populate empty

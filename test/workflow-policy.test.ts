@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { withChecks } from "../src/checks.js";
 import { compareVersions, hashSkill } from "../src/skill-contract.mjs";
+import type { RepositoryConfig } from "../src/types.js";
+import { selectValidation } from "../src/validation.js";
 
 /**
  * Every shipped version of the bundled skill, oldest first. Installed copies
@@ -27,9 +30,46 @@ const SKILL_RELEASES = [
     version: "0.1.3",
     hash: "sha256:f837ef36ef008b9ca7180ecd68f8ffb4e9dd36f3f6112e21ca7cf96aa8f1b2a6",
   },
+  {
+    version: "0.1.4",
+    hash: "sha256:f483c03a214fcdacc717976fc2fc64f1dd175c371dff920a520c65626f5960d1",
+  },
+  {
+    version: "0.1.5",
+    hash: "sha256:194f3a40bd26f57888cd7f1d759366cb886c8cb9af4ceb3cb9edaa905164a54d",
+  },
 ];
 
 describe("bundled workflow trigger policy", () => {
+  it("validates every change under skill/ with the workflow policy test", async () => {
+    const repository = await withChecks(
+      {
+        sourceValidationCommands: [],
+        integrationValidationCommands: [],
+      } as unknown as RepositoryConfig,
+      process.cwd(),
+    );
+    for (const changed of [
+      ["skill/sesh-integrator-workflow/SKILL.md"],
+      ["skill/sesh-integrator-workflow/agents/openai.yaml"],
+      // A docs tier must not claim a mixed docs and skill change.
+      ["skill/sesh-integrator-workflow/SKILL.md", "docs/configuration.md"],
+      ["skill/sesh-integrator-workflow/SKILL.md", "README.md"],
+      ["skill/sesh-integrator-workflow/SKILL.md", "TASKS.json"],
+    ])
+      for (const phase of ["source", "integration"] as const) {
+        const selected = selectValidation(repository, changed);
+        const commands = JSON.stringify(
+          phase === "source"
+            ? selected.sourceCommands
+            : selected.integrationCommands,
+        );
+        expect(commands, `${selected.name} tier for ${changed.join()}`).toMatch(
+          /workflow-tests|"test"/,
+        );
+      }
+  });
+
   it("uses configured reviewers and assignees for self-hosting pull requests", async () => {
     const policy = await readFile(join(process.cwd(), "AGENTS.md"), "utf8");
 

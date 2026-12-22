@@ -1,0 +1,93 @@
+{
+  "checks": {
+    "format:check": ["corepack", "pnpm", "run", "format:check"],
+    "typecheck": ["corepack", "pnpm", "run", "typecheck"],
+    "test": ["corepack", "pnpm", "run", "test"],
+    "build": ["corepack", "pnpm", "run", "build"],
+    "format-GLOBAL_AGENTS_SNIPPET": [
+      "corepack",
+      "pnpm",
+      "exec",
+      "prettier",
+      "--check",
+      "GLOBAL_AGENTS_SNIPPET.md",
+      "skill/sesh-integrator-workflow/SKILL.md"
+    ],
+    "workflow-tests": [
+      "corepack",
+      "pnpm",
+      "exec",
+      "vitest",
+      "run",
+      "test/workflow-policy.test.ts",
+      "test/guidance-sync.test.ts"
+    ],
+    "tasks": ["qtask", "validate", "."],
+    "format-TASKS": [
+      "corepack",
+      "pnpm",
+      "exec",
+      "prettier",
+      "--check",
+      "TASKS.json"
+    ]
+  },
+  "source": [["format:check", "typecheck", "test"]],
+  "integration": [["format:check", "typecheck", "test"], "build"],
+  "tiers": [
+    {
+      "name": "workflow-guidance",
+      "paths": ["GLOBAL_AGENTS_SNIPPET.md", "skill/**"],
+      "source": ["format-GLOBAL_AGENTS_SNIPPET", "build", "workflow-tests"],
+      "integration": ["format-GLOBAL_AGENTS_SNIPPET", "build", "workflow-tests"]
+    },
+    {
+      "name": "docs",
+      "paths": [
+        "AGENTS.md",
+        "CLOUD_SANDBOX_SNIPPET.md",
+        "CONTRIBUTING.md",
+        "DESIGN.md",
+        "GPG_RELIABILITY_EVIDENCE.md",
+        "INITIAL_PROMPT.md",
+        "LEGACY_MIGRATION.md",
+        "PRODUCT.md",
+        "PROMOTION_DESIGN_AUDIT.md",
+        "README.md",
+        "SECURITY.md",
+        "SPEC.md",
+        "TASKS.md",
+        "docs/**/*.md",
+        "eval/**/*.md",
+        "smoke/**/*.md",
+        "LICENSE",
+        "LICENSE.*",
+        "NOTICE",
+        "NOTICE.*",
+        "docs/assets/branding/sesh-integrator-logo-transparent.png",
+        "docs/assets/branding/seshx-logo-transparent.png",
+        "docs/assets/branding/sesh-integrator-symbol-transparent.png"
+      ],
+      "source": [],
+      "integration": []
+    },
+    {
+      "name": "task-register",
+      "paths": ["TASKS.json"],
+      "source": ["tasks", "format-TASKS"],
+      "integration": ["tasks", "format-TASKS"]
+    },
+    {
+      "name": "tests",
+      "paths": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/__tests__/**",
+        "test/**",
+        "tests/**"
+      ],
+      "source": [["typecheck", "test"]],
+      "integration": [["typecheck", "test"]]
+    }
+  ]
+}
