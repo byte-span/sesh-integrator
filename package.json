@@ -1,6 +1,6 @@
 {
   "name": "sesh-integrator",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "One-shot Git integration for parallel Codex worktrees",
   "type": "module",
   "bin": {

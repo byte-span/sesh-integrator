@@ -256,6 +256,11 @@ committing any change under `skill/sesh-integrator-workflow/`.
 3. Run `corepack pnpm exec vitest run test/workflow-policy.test.ts` and
    confirm the version and hash match.
 
+`checks.json` routes every change under `skill/` to the `workflow-guidance`
+tier, which runs that test. Keep the `docs` tier's paths from matching `skill/`
+files, because a tier matches only when it covers every changed file and a
+mixed skill and docs change would otherwise skip the test.
+
 `src/skill-contract.mjs` is a verbatim copy of the shared contract; change it
 only by adopting a new contract version, and keep
 `test/skill-contract.test.mjs` passing. `LEGACY_SKILL_HASHES` in
