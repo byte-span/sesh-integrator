@@ -3,6 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach } from "vitest";
 
+// A validation run on a shared computer hands its commands BUILD_HOST_QUEUE and
+// holds that shared turn itself, so tests inheriting it would wait on their own
+// run. Tests that need it set their own folder (test/host-turn.test.ts).
+delete process.env.BUILD_HOST_QUEUE;
+
 let root: string;
 let previous: string | undefined;
 beforeEach(async () => {

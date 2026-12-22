@@ -335,14 +335,24 @@ async function takeValidationTurn(
 ): Promise<QueueLease> {
   let reported = "";
   let reportedAt = 0;
-  return acquireValidationTurn(cwd, label, sessionId, signal, (wait) => {
-    const reason = `full validation turn (#${wait.position} in line, ${wait.holders.length}/${wait.capacity} running; held by ${describeTurnHolders(wait.holders)})`;
+  const report = (reason: string) => {
     // Rewrite at least every 15 s so readers see a live, moving wait.
     if (reason === reported && Date.now() - reportedAt < 15_000) return;
     reported = reason;
     reportedAt = Date.now();
     for (const step of steps) step.waiting(reason);
-  });
+  };
+  return acquireValidationTurn(
+    cwd,
+    label,
+    sessionId,
+    signal,
+    (wait) =>
+      report(
+        `full validation turn (#${wait.position} in line, ${wait.holders.length}/${wait.capacity} running; held by ${describeTurnHolders(wait.holders)})`,
+      ),
+    (reason) => report(`shared machine validation turn (${reason})`),
+  );
 }
 
 async function runValidationCommand(

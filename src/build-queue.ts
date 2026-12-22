@@ -22,6 +22,12 @@ import {
   type ProcessEntry,
 } from "./process-tree.js";
 import { progressPath, type ProgressRecord } from "./progress.js";
+import {
+  acquireHostTurn,
+  hostQueueFromEnv,
+  releaseHostTurn,
+  type HostTurn,
+} from "./host-turn.js";
 
 export interface QueueSettings {
   concurrency: number | "auto" | "unlimited";
@@ -44,6 +50,8 @@ export interface QueueLease {
   entry: QueueEntry;
   /** Set for a full-validation turn (`heavy/`); absent for a command slot. */
   lane?: "heavy";
+  /** The shared-machine turn held with a full-validation turn (BUILD_HOST_QUEUE). */
+  host?: HostTurn;
 }
 /**
  * How many full source/integration validations may run at once on this
@@ -623,6 +631,14 @@ export async function acquireBuildSlot(
   }
 }
 export async function releaseBuildSlot(lease: QueueLease): Promise<void> {
+  if (lease.host) {
+    const { host, ...local } = lease;
+    return withCleanup(
+      () => releaseHostTurn(host),
+      () => releaseBuildSlot(local),
+      "Validation turn cleanup",
+    );
+  }
   const dir = lease.lane ?? "entries";
   await gate(lease.root, async () => {
     const current = (await queueEntries(lease.root, dir)).find(
@@ -666,6 +682,7 @@ export async function acquireValidationTurn(
   sessionId: string,
   signal: AbortSignal,
   onWait?: (wait: ValidationTurnWait) => void,
+  onHostWait?: (reason: string) => void,
 ): Promise<QueueLease> {
   const root = queueRoot();
   const settings = await queueSettings(root);
@@ -772,7 +789,22 @@ export async function acquireValidationTurn(
         process.stdout.write(result.message + "\n");
         announced = result.message;
       }
-      if (result.admitted) return lease;
+      if (result.admitted) {
+        // BYT-379: other systems on this computer (a host and its VM) share
+        // one turn as well. Taken after this system's own turn, so a waiter
+        // here holds nothing the other systems need.
+        const shared = hostQueueFromEnv();
+        if (shared)
+          lease.host = await acquireHostTurn(
+            shared,
+            label,
+            sessionId,
+            settings.waitSeconds,
+            signal,
+            onHostWait,
+          );
+        return lease;
+      }
       onWait?.(result.wait);
       if (result.progressed) deadline = Date.now() + waitMs;
       else if (Date.now() >= deadline)
