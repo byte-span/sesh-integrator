@@ -112,6 +112,26 @@ describe.sequential("source validation reuse across target movement", () => {
       expect(metrics.integrationSourceReusedCommandList).toMatch(
         /lint; .*unit$/,
       );
+      // The progress record carries the same decision, and keeps the
+      // session's validate command with its step times.
+      const progress = await progressRecord(fixture, task.worktree);
+      expect(progress.reuse).toMatchObject({
+        outcome: "applied",
+        tier: "task-register",
+        differingPaths: 1,
+      });
+      expect(progress.reuse.reusedCommands.join("; ")).toMatch(/lint; .*unit$/);
+      const validate = progress.history.findLast(
+        (entry: any) => entry.command === "validate",
+      );
+      expect(validate.state).toBe("passed");
+      expect(validate.steps.length).toBeGreaterThan(0);
+      for (const step of validate.steps.filter(
+        (item: any) => item.state === "passed" && !item.reused,
+      )) {
+        expect(step.startedAt).not.toBeNull();
+        expect(step.finishedAt).not.toBeNull();
+      }
       // Reused results are never recorded as verified for the merged tree.
       const session = await sessionFor(fixture, task.worktree);
       expect(session.status).toBe("succeeded");
@@ -150,6 +170,14 @@ describe.sequential("source validation reuse across target movement", () => {
         integrationSourceReuse: "skipped",
         integrationSourceReuseDifferingPaths: 1,
         integrationValidationCommandsRun: 3,
+      });
+      expect((await progressRecord(fixture, task.worktree)).reuse).toEqual({
+        outcome: "skipped",
+        reason:
+          "the merged tree differs from the validated source tree outside any single validation tier (1 path(s): other.txt)",
+        tier: null,
+        differingPaths: 1,
+        reusedCommands: [],
       });
     },
     TIMEOUT,
@@ -624,6 +652,17 @@ async function integrateMetrics(
   );
   return performance.runs.findLast((run: any) => run.command === "integrate")
     .metrics;
+}
+
+/** The session's progress record, as `seshx progress --json` prints it. */
+async function progressRecord(fixture: Fixture, worktree: string) {
+  const session = await sessionFor(fixture, worktree);
+  return JSON.parse(
+    await readFile(
+      join(fixture.runtime, "progress", `${session.id}.json`),
+      "utf8",
+    ),
+  );
 }
 
 async function validationRuns(fixture: Fixture): Promise<ValidationRun[]> {
