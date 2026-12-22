@@ -49,6 +49,7 @@ import {
 import {
   changedPaths,
   detectDefaultBranch,
+  fetchRemoteBranchTip,
   git,
   hasMergeInProgress,
   inspectGit,
@@ -56,6 +57,7 @@ import {
   listWorktrees,
   observeGitState,
   refCommit,
+  remoteTipSource,
   unmergedFiles,
 } from "./git.js";
 import {
@@ -2415,7 +2417,7 @@ async function captureTargetExpectation(
         );
         if (remoteContainsLocal.code !== 0) {
           throw new Error(
-            `Remote ${promotion.remote}/${branch} history was replaced or diverged: fetched ${remote}, local target ${commit}. Refusing to establish an integration baseline; inspect the remote history manually`,
+            `Remote ${promotion.remote}/${branch} history was replaced or diverged: fetched ${remote}, local target ${commit}. Refusing to establish an integration baseline; inspect the remote history manually. ${remoteTipSource(promotion.remote, branch)}`,
           );
         }
         await promoteValidatedCommit(repository, remote, commit);
@@ -2446,18 +2448,13 @@ async function fetchSharedTarget(
       `Could not inspect shared target ${remote}/${branch}: ${(advertised.stderr || advertised.stdout).trim()}`,
     );
   }
-  const fetched = await run(
-    "git",
-    ["fetch", "--no-tags", remote, `refs/heads/${branch}`],
-    { cwd: repository.path },
-  );
-  if (fetched.code !== 0) {
+  const fetched = await fetchRemoteBranchTip(repository.path, remote, branch);
+  if (!fetched.ok) {
     throw new Error(
-      `Could not fetch shared target ${remote}/${branch}: ${(fetched.stderr || fetched.stdout).trim()}`,
+      `Could not fetch shared target ${remote}/${branch}: ${fetched.detail}`,
     );
   }
-  const commit = await git(["rev-parse", "FETCH_HEAD"], repository.path);
-  return commit;
+  return fetched.commit;
 }
 
 const ZERO_OID = "0000000000000000000000000000000000000000";
@@ -3012,18 +3009,18 @@ async function refreshFailedRemoteReplay(
     return worktree;
   const branch = targetBranch(repository);
   const label = `${promotion.remote}/${branch}`;
-  const fetched = await run(
-    "git",
-    ["fetch", "--no-tags", promotion.remote, `refs/heads/${branch}`],
-    { cwd: repository.path },
+  const fetched = await fetchRemoteBranchTip(
+    repository.path,
+    promotion.remote,
+    branch,
   );
-  if (fetched.code !== 0) {
+  if (!fetched.ok) {
     process.stderr.write(
-      `Warning (resume): could not fetch ${label} to check for a newer target; revalidating the preserved replay of ${previous}: ${(fetched.stderr || fetched.stdout).trim()}\n`,
+      `Warning (resume): could not fetch ${label} to check for a newer target; revalidating the preserved replay of ${previous}: ${fetched.detail}\n`,
     );
     return worktree;
   }
-  const current = await git(["rev-parse", "FETCH_HEAD"], repository.path);
+  const current = fetched.commit;
   if (current === previous) return worktree;
   const preserved = `The failed replay of ${previous} is preserved in ${worktree}`;
   if (
@@ -3034,7 +3031,7 @@ async function refreshFailedRemoteReplay(
     ).code !== 0
   )
     throw new Error(
-      `Remote ${label} moved to ${current}, which does not descend from the failed replay's target ${previous}. Refusing to refresh the replay because rewritten history needs manual inspection; no force push was attempted. ${preserved}`,
+      `Remote ${label} moved to ${current}, which does not descend from the failed replay's target ${previous}. Refusing to refresh the replay because rewritten history needs manual inspection; no force push was attempted. ${remoteTipSource(promotion.remote, branch)} ${preserved}`,
     );
   const path = join(
     (await worktreePaths(repository.path)).recoveryWorktrees,

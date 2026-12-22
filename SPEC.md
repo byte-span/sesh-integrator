@@ -733,9 +733,9 @@ configuration order) matching every differing path sets
 commands on the merged tree, reuse source-tree results for the session's other
 selected integration commands, and run commands without a source result (for
 example `build`). Otherwise run the full selection. Reused results are never
-recorded for the merged tree. Output and the performance record name the
-outcome (`exact-tree`, `applied`, `skipped`), reason, tier, differing path count
-and reused commands. Batch candidates never use this reuse.
+recorded for the merged tree. Output, the performance record and the live
+progress record (`reuse`, docs/progress.md) name the outcome (`exact-tree`,
+`applied`, `skipped`), reason, tier, differing path count and reused commands. Batch candidates never use this reuse.
 
 ### 10.6.1 Performance records
 

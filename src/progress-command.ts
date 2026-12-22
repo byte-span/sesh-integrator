@@ -3,6 +3,7 @@ import {
   formatDuration,
   readProgress,
   type ProgressDocument,
+  type ProgressReuse,
   type ProgressStep,
 } from "./progress.js";
 
@@ -56,7 +57,7 @@ export async function progressCommand(args: string[]): Promise<void> {
   });
   if (json) {
     process.stdout.write(
-      `${JSON.stringify(document ?? { schema: "sesh-integrator/progress@1", sessionId, state: "none", steps: [] }, null, 2)}\n`,
+      `${JSON.stringify(document ?? { schema: "sesh-integrator/progress@1", sessionId, state: "none", steps: [], reuse: null, history: [] }, null, 2)}\n`,
     );
     return;
   }
@@ -71,6 +72,13 @@ export async function progressCommand(args: string[]): Promise<void> {
 
 export function formatProgress(document: ProgressDocument): string {
   const lines: string[] = [];
+  for (const earlier of document.history ?? []) {
+    lines.push(
+      `earlier ${earlier.command} ${earlier.state} in ${formatDuration(earlier.elapsedSeconds)}, started ${earlier.startedAt}`,
+    );
+    if (earlier.reuse) lines.push(reuseLine(earlier.reuse));
+    for (const step of earlier.steps) lines.push(...stepLines(step, document));
+  }
   const running = document.state === "running";
   const recorder =
     running && document.recorderAlive === false
@@ -82,8 +90,22 @@ export function formatProgress(document: ProgressDocument): string {
   lines.push(
     `  session ${document.sessionId} | pid ${document.pid} on ${document.hostname} | updated ${ago(document.updatedAt, document.readAt)}`,
   );
+  if (document.reuse) lines.push(reuseLine(document.reuse));
   for (const step of document.steps) lines.push(...stepLines(step, document));
   return `${lines.join("\n")}\n`;
+}
+
+function reuseLine(reuse: ProgressReuse): string {
+  const parts = [`  source validation reuse ${reuse.outcome}: ${reuse.reason}`];
+  if (reuse.tier) parts.push(`tier ${reuse.tier}`);
+  parts.push(`${reuse.differingPaths} differing path(s)`);
+  if (reuse.reusedCommands)
+    parts.push(
+      reuse.reusedCommands.length
+        ? `reused ${reuse.reusedCommands.join("; ")}`
+        : "no source results reused",
+    );
+  return parts.join(" | ");
 }
 
 function stepLines(step: ProgressStep, document: ProgressDocument): string[] {

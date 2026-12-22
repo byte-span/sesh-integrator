@@ -216,8 +216,9 @@ repository, fast-forward the target before a task starts with
 `begin --sync-target`, and read [JSON status documents](docs/commands.md#machine-readable-output)
 from `begin --json` and `status --session <id> --json`. While `validate`,
 `integrate` or `resume` runs, `seshx progress --session <id> --json` shows
-each step's state, test counts, output tail and process liveness
-([live progress](docs/progress.md)).
+each step's state, test counts, output tail and process liveness, the
+session's earlier commands with their step times, and why integration reused
+or reran source validation ([live progress](docs/progress.md)).
 [`seshx adopt <branch | PR-url>`](docs/commands.md#adopt) brings a branch
 written elsewhere, such as in a cloud sandbox, into a normal session as one
 commit that is validated and integrated locally; agents writing such branches

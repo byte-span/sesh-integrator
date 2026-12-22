@@ -2,6 +2,10 @@ import { validationCacheFor } from "./cache.js";
 import { git } from "./git.js";
 import { recordPerformanceMetric } from "./performance.js";
 import { commandFingerprint, run } from "./process.js";
+import {
+  recordProgressReuse,
+  recordProgressReusedCommands,
+} from "./progress.js";
 import type {
   Command,
   RepositoryConfig,
@@ -164,6 +168,12 @@ export function reportSourceReuse(plan: SourceReusePlan): void {
   );
   if (plan.tier)
     recordPerformanceMetric("integrationSourceReuseTier", plan.tier);
+  recordProgressReuse({
+    outcome: plan.outcome,
+    reason: plan.reason,
+    tier: plan.tier ?? null,
+    differingPaths: plan.differingPaths.length,
+  });
   if (plan.outcome === "applied") {
     process.stdout.write(
       `Source validation reuse: ${plan.reason}. Running the ${plan.tier} integration commands on the merged tree; reusing ${plan.reused.size} source result(s) for the other commands.\n`,
@@ -178,6 +188,7 @@ export function recordSourceReuseResult(
   plan: SourceReusePlan,
   reused: Command[],
 ): void {
+  recordProgressReusedCommands(reused.map((command) => command.join(" ")));
   if (plan.outcome !== "applied") return;
   recordPerformanceMetric("integrationSourceReusedCommands", reused.length);
   recordPerformanceMetric(
