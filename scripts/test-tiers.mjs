@@ -2,8 +2,9 @@
 // "Test tiers".
 //
 // The fast tier runs every quick test file plus the slow test files (marked
-// `// @slow-test`) related to the paths a change touches. The full tier runs
-// every test file. Whatever this module cannot map safely runs the full tier.
+// `// @slow-test`) related to the paths a change touches. The core tier adds
+// CORE_SLOW_TESTS for changes to code every scenario shares, or code no test
+// maps to. The full tier runs every test file; CI and `pnpm test:full` use it.
 // scripts/run-tests.mjs is the command; this module only decides and runs.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -15,8 +16,12 @@ export const REPOSITORY_ROOT = resolve(
   "..",
 );
 
-/** Changes to these paths can break any test, so they run the full suite. */
-export const FULL_SUITE_TRIGGERS = [
+/**
+ * Changes to these paths can break many tests, so they run the core tier:
+ * every quick file, CORE_SLOW_TESTS and the slow files related to the change.
+ * The full suite still runs in CI on every pull request.
+ */
+export const CORE_TRIGGERS = [
   {
     reason: "changes how tests build or run",
     paths: [
@@ -76,6 +81,25 @@ export const FULL_SUITE_TRIGGERS = [
       "harnesses.json",
     ],
   },
+];
+
+/**
+ * The slow files the core tier adds: the main lifecycle end to end (begin,
+ * registration, validate, integrate, conflicts, promotion, target recovery,
+ * concurrent finishes, reuse across target moves and lightweight tiers) plus
+ * the tier selection itself. About 40 s on a 12-CPU Linux worker, against
+ * about 190 s for every file (BYT-364).
+ */
+export const CORE_SLOW_TESTS = [
+  "test/handoff.test.ts",
+  "test/handoff-begin.test.ts",
+  "test/handoff-registration.test.ts",
+  "test/handoff-conflicts.test.ts",
+  "test/handoff-concurrency.test.ts",
+  "test/handoff-target-promotion.test.ts",
+  "test/handoff-target-recovery.test.ts",
+  "test/target-move-reuse.test.ts",
+  "test/queue-bypass.test.ts",
 ];
 
 /**
@@ -233,9 +257,9 @@ function resolveModule(root, directory, specifier) {
   return options.find((option) => existsSync(join(root, option))) ?? null;
 }
 
-/** The reason `path` needs the full suite, or null. */
-export function fullSuiteTrigger(path) {
-  for (const group of FULL_SUITE_TRIGGERS)
+/** The reason `path` needs the core tier, or null. */
+export function coreTrigger(path) {
+  for (const group of CORE_TRIGGERS)
     if (matchesAny(path, group.paths)) return group.reason;
   return null;
 }
@@ -249,34 +273,44 @@ export function relatesTo(test, path) {
 }
 
 /**
- * The fast tier for `changed` paths: every quick test file plus the slow
- * ones related to a changed path; or the full tier, with the reason.
+ * The tier for `changed` paths: every quick test file plus the slow ones
+ * related to a changed path (fast), plus CORE_SLOW_TESTS when a path is
+ * shared code or maps to no test (core); or the full tier, with the reason.
  */
-export function selectTests(changed, tests) {
+export function selectTests(changed, tests, core = CORE_SLOW_TESTS) {
   if (changed.length === 0)
     return { tier: "full", reason: "no changes were found against the base" };
   const slowCauses = new Map();
+  let coreReason = null;
   for (const path of changed) {
-    const trigger = fullSuiteTrigger(path);
-    if (trigger) return { tier: "full", reason: `${path} ${trigger}` };
+    const trigger = coreTrigger(path);
+    if (trigger) coreReason ??= `${path} ${trigger}`;
     const related = tests.filter((test) => relatesTo(test, path));
     for (const test of related)
       if (test.slow && !slowCauses.has(test.path))
         slowCauses.set(test.path, path);
-    // A deleted test file needs nothing; other unmapped paths need everything.
+    // A deleted test file needs nothing; other unmapped paths need the core.
     const needsNothing =
       TEST_FILE.test(path) || matchesAny(path, NO_TEST_PATHS);
-    if (related.length || needsNothing) continue;
-    return { tier: "full", reason: `no test is mapped to ${path}` };
+    if (trigger || related.length || needsNothing) continue;
+    coreReason ??= `no test is mapped to ${path}`;
   }
+  const slowFiles = new Set(
+    tests.filter((test) => test.slow).map((test) => test.path),
+  );
+  const coreFiles = coreReason
+    ? core.filter((path) => slowFiles.has(path) && !slowCauses.has(path))
+    : [];
   const slowTotal = tests.filter((test) => test.slow).length;
   return {
-    tier: "fast",
+    tier: coreReason ? "core" : "fast",
+    ...(coreReason ? { reason: coreReason } : {}),
     quick: tests.filter((test) => !test.slow).map((test) => test.path),
+    core: coreFiles,
     slow: [...slowCauses]
       .map(([path, cause]) => ({ path, cause }))
       .sort((a, b) => a.path.localeCompare(b.path)),
-    skipped: slowTotal - slowCauses.size,
+    skipped: slowTotal - slowCauses.size - coreFiles.length,
   };
 }
 
@@ -380,19 +414,19 @@ export function planRun(args, env = process.env, options = {}) {
     : changedFiles(root, env);
   if (changes.error) return full(changes.error);
   const tests = options.tests ?? scanTests(root);
-  const selection = selectTests(changes.paths, tests);
+  const selection = selectTests(changes.paths, tests, options.core);
   if (selection.tier === "full") return full(selection.reason);
   return {
     ...selection,
     base: changes.base,
     changed: changes.paths,
     planOnly,
-    vitestArgs: [
-      ...flags,
-      ...selection.quick,
-      ...selection.slow.map((test) => test.path),
-    ],
+    vitestArgs: [...flags, ...selectedFiles(selection)],
   };
+}
+
+function selectedFiles(plan) {
+  return [...plan.quick, ...plan.core, ...plan.slow.map((test) => test.path)];
 }
 
 /** Plain lines describing a plan, for people and validation logs alike. */
@@ -400,14 +434,20 @@ export function describePlan(plan) {
   if (plan.error) return [plan.error];
   if (plan.tier === "custom") return ["Test tier: custom (Vitest arguments)"];
   if (plan.tier === "full") return [`Test tier: full (${plan.reason})`];
+  const counts = [
+    `${plan.quick.length} quick files`,
+    ...(plan.tier === "core" ? [`${plan.core.length} core slow files`] : []),
+    `${plan.slow.length} related slow files; ${plan.skipped} slow files skipped`,
+  ].join(", ");
   const lines = [
-    `Test tier: fast (${plan.quick.length} quick files, ${plan.slow.length} related slow files; ${plan.skipped} slow files skipped)`,
+    plan.tier === "core"
+      ? `Test tier: core (${plan.reason}; ${counts})`
+      : `Test tier: fast (${counts})`,
     `Changed since ${plan.base}: ${plan.changed.length} files`,
   ];
   if (plan.slow.length) {
     lines.push("Related slow files:");
-    for (const test of plan.slow)
-      lines.push(`  ${test.path} (${test.cause})`);
+    for (const test of plan.slow) lines.push(`  ${test.path} (${test.cause})`);
   }
   lines.push("Every test: pnpm test:full");
   return lines;
@@ -423,9 +463,9 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   }
   process.stdout.write(`${lines.join("\n")}\n`);
   if (plan.planOnly) {
-    if (plan.tier === "fast")
+    if (plan.tier === "fast" || plan.tier === "core")
       process.stdout.write(
-        `Files:\n${[...plan.quick, ...plan.slow.map((test) => test.path)]
+        `Files:\n${selectedFiles(plan)
           .map((path) => `  ${path}`)
           .join("\n")}\n`,
       );

@@ -332,13 +332,21 @@ fewer workers; set `SESH_VITEST_MAX_WORKERS` to override the count
 
 ### Test tiers
 
-`pnpm test` picks a tier from the files a change touches, so ticket validation
-stays short on Windows, where Git-heavy tests run several times slower. No test
-leaves the suite: the fast tier only defers slow files unrelated to the change.
+`pnpm test` picks a tier from the files a change touches, so delivery
+validation stays under 2 minutes (BYT-364). No test leaves the suite: the fast
+and core tiers only defer slow files to CI, which runs every file on every
+pull request.
 
 - **Fast tier**, the default outside CI: every quick test file, plus each slow
-  file related to a changed path.
-- **Full tier**: every test file.
+  file related to a changed path. About 20 s on a 12-CPU Linux worker.
+- **Core tier**: the fast tier plus the core slow files (`CORE_SLOW_TESTS` in
+  `scripts/test-tiers.mjs`), which drive the main lifecycle end to end. About
+  40 to 75 s on the same worker, depending on how many related slow files the
+  change adds.
+- **Full tier**: every test file. About 3 minutes on the same worker.
+
+[Delivery check times](check-times-results.md) lists the measured times for
+every repository's checks.
 
 ```bash
 pnpm test                          # the tier the change needs
@@ -348,18 +356,22 @@ node scripts/run-tests.mjs --plan  # show the tier and its files, run nothing
 
 The first line of output names the tier and why, for example
 `Test tier: fast (34 quick files, 2 related slow files; 42 slow files skipped)`
-or `Test tier: full (src/lock.ts is locking code)`.
+or `Test tier: core (src/lock.ts is locking code; 37 quick files, 9 core slow files, 1 related slow files; 39 slow files skipped)`.
+
+#### When the core tier runs
+
+- When a change touches test tooling, handoff, recovery, locking or
+  validation code, or code every command shares. `CORE_TRIGGERS` in
+  `scripts/test-tiers.mjs` lists these paths.
+- When a changed path has no related test and needs none of its own. Paths that
+  need no test are root Markdown files, `docs/`, `LICENSE`, `TASKS.json`,
+  `.gitignore` and `.github/`.
 
 #### When the full suite runs
 
 - In CI (`CI` is set), so every pull request to `dev` or `main` runs it on
   Linux, macOS and Windows, including the shared `dev` to `main` PR after merges.
-- Before delivery when a change is risky: test tooling, handoff, recovery,
-  locking or validation code, or code every command shares. `FULL_SUITE_TRIGGERS`
-  in `scripts/test-tiers.mjs` lists these paths.
-- When a changed path has no related test and needs none of its own. Paths that
-  need no test are root Markdown files, `docs/`, `LICENSE`, `TASKS.json`,
-  `.gitignore` and `.github/`.
+- With `pnpm test:full`, `--full` or `SESH_TEST_TIER=full`.
 - When Git finds no base branch or no changes.
 
 #### Slow tests and how they relate to changes
