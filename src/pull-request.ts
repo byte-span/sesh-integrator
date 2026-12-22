@@ -78,27 +78,30 @@ export async function promoteByPullRequest(
     repository.path,
     "GitHub authentication is unavailable",
   );
-  const remoteBase = (
-    await checked(
-      "git",
-      [
-        "ls-remote",
-        "--exit-code",
-        "--heads",
-        promotion.remote,
-        promotion.productionBranch,
-      ],
-      repository.path,
-      `Could not find base branch ${promotion.productionBranch} on ${promotion.remote}`,
-    )
-  )
-    .trim()
-    .split(/\s+/)[0];
-  if (!remoteBase) {
+  await checked(
+    "git",
+    [
+      "ls-remote",
+      "--exit-code",
+      "--heads",
+      promotion.remote,
+      promotion.productionBranch,
+    ],
+    repository.path,
+    `Could not find base branch ${promotion.productionBranch} on ${promotion.remote}`,
+  );
+  // The tip must exist locally before any history check uses it (BYT-384).
+  const fetchedBase = await fetchRemoteBranchTip(
+    repository.path,
+    promotion.remote,
+    promotion.productionBranch,
+  );
+  if (!fetchedBase.ok) {
     throw new Error(
-      `Could not resolve base branch ${promotion.productionBranch} on ${promotion.remote}`,
+      `Could not fetch base branch ${promotion.remote}/${promotion.productionBranch}: ${fetchedBase.detail}`,
     );
   }
+  const remoteBase = fetchedBase.commit;
   if (remoteBase === headCommit) {
     process.stdout.write(
       `Pull request not required: ${promotion.productionBranch} already equals ${headCommit}.\n`,
