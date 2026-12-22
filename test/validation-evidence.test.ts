@@ -71,7 +71,9 @@ function failingScript(lines = 200): string {
     `console.error("token=" + process.env.SESH_FAKE_SERVICE_TOKEN);`,
     `console.error("pushing with ghp_" + "a1B2c3D4e5".repeat(4));`,
     `console.error("Error: Test timed out in 30000ms.");`,
-    `process.exit(3);`,
+    // process.exit() drops stdout still queued behind a full pipe; setting the
+    // exit code lets the process drain it before exiting.
+    `process.exitCode = 3;`,
   ].join("\n");
 }
 
