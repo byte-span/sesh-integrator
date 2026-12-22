@@ -37,18 +37,29 @@
   "tiers": [
     {
       "name": "workflow-guidance",
-      "paths": [
-        "GLOBAL_AGENTS_SNIPPET.md",
-        "skill/sesh-integrator-workflow/SKILL.md"
-      ],
+      "paths": ["GLOBAL_AGENTS_SNIPPET.md", "skill/**"],
       "source": ["format-GLOBAL_AGENTS_SNIPPET", "build", "workflow-tests"],
       "integration": ["format-GLOBAL_AGENTS_SNIPPET", "build", "workflow-tests"]
     },
     {
       "name": "docs",
       "paths": [
-        "**/*.md",
-        "**/*.mdx",
+        "AGENTS.md",
+        "CLOUD_SANDBOX_SNIPPET.md",
+        "CONTRIBUTING.md",
+        "DESIGN.md",
+        "GPG_RELIABILITY_EVIDENCE.md",
+        "INITIAL_PROMPT.md",
+        "LEGACY_MIGRATION.md",
+        "PRODUCT.md",
+        "PROMOTION_DESIGN_AUDIT.md",
+        "README.md",
+        "SECURITY.md",
+        "SPEC.md",
+        "TASKS.md",
+        "docs/**/*.md",
+        "eval/**/*.md",
+        "smoke/**/*.md",
         "LICENSE",
         "LICENSE.*",
         "NOTICE",
