@@ -10,9 +10,17 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, it } from "vitest";
 import type { Config, Session } from "../src/types.js";
 import { spawnTarget } from "../src/executable.js";
+
+/**
+ * `it.concurrent` for tests whose fixtures share no process state (each has
+ * its own smokeFixture and async child processes), so a file's cases overlap
+ * instead of running one after another. Windows, where process start-up
+ * already puts these cases near their timeouts, keeps them serial.
+ */
+export const concurrentIt = process.platform === "win32" ? it : it.concurrent;
 
 // Deliberately do not inherit provider credentials, Git configuration or runtime homes.
 export async function smokeFixture(
