@@ -23,6 +23,12 @@ print a proposal from Node scripts, Python manifests, Cargo.toml, go.mod or
 Makefile targets. Review the tools and arguments before saving. The command
 doesn't run checks or write a file. Validation never runs detection.
 
+Source validation reads `checks.json` from the source worktree. Integration
+reads it from the merged tree. A separate delivery step that reads the base
+branch will use the old plan until the change merges. If the logged command
+differs from the proposed mapping, check which tree and coordinator supplied
+the plan before retrying against the updated base.
+
 For Node, run two independent checks together and build after both pass at integration.
 
 ```json
