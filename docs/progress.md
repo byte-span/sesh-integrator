@@ -148,6 +148,45 @@ added within the schema version, never removed or retyped.
         "waitingOn": ["…same entries as liveness.processes…"]
       }
     }
+  ],
+  "reuse": null,
+  "history": []
+}
+```
+
+An integrate record after an earlier validate (steps shortened):
+
+```json
+{
+  "command": "integrate",
+  "reuse": {
+    "outcome": "skipped",
+    "reason": "the merged tree differs from the validated source tree outside any single validation tier (1 path(s): src/a.ts)",
+    "tier": null,
+    "differingPaths": 1,
+    "reusedCommands": []
+  },
+  "history": [
+    {
+      "command": "validate",
+      "state": "passed",
+      "startedAt": "2026-12-15T09:00:00.000Z",
+      "finishedAt": "2026-12-15T10:10:12.000Z",
+      "elapsedSeconds": 4212,
+      "error": null,
+      "reuse": null,
+      "steps": [
+        {
+          "id": "s1",
+          "label": "unit",
+          "state": "passed",
+          "startedAt": "…",
+          "finishedAt": "…",
+          "elapsedSeconds": 4190.2,
+          "…": "…"
+        }
+      ]
+    }
   ]
 }
 ```
@@ -199,6 +238,29 @@ Liveness, sampled every `settings.sampleSeconds` for each running step:
   last good sample.
 - Linux reads `/proc`, macOS runs `ps`, Windows asks `Win32_Process` through
   PowerShell with no window.
+
+Integration reuse (`reuse`, null until integration validation decides it):
+
+- `outcome`: `exact-tree`, `applied` or `skipped`, as in
+  [SPEC 10.6](../SPEC.md#106-clean-merge); `reason` says why.
+- `tier`: the validation tier the differing paths matched, or null.
+- `differingPaths`: how many paths differ between the source-validated tree
+  and the merged tree.
+- `reusedCommands`: the commands that reused a source-tree result once
+  validation ends (null before). Exact-tree cache hits show on their steps as
+  `reused: "validation cache"` instead.
+- The performance record keeps the same values as `integrationSourceReuse*`
+  metrics.
+
+Earlier commands (`history`, oldest first, at most 20): when a new
+validate, integrate or resume starts for the session, the record it replaces
+is kept here as `{ command, state, startedAt, finishedAt, elapsedSeconds,
+error, reuse, steps }`. Its steps keep their times, states, exit codes and
+test counts, without tails or process samples. `state` is `interrupted` when
+that command's process ended without recording an end: its running steps
+read as `failed`, its pending ones as `skipped`. So a reader sees every step
+of the session's commands in order, across retries and resumes, even after
+restarting.
 
 `noProgress` is set on a running step that has had no output and no CPU
 growth (`basis: "output_and_cpu"`) for `settings.noProgressSeconds`, default

@@ -91,6 +91,37 @@ export interface ProgressStep {
   tail?: string[];
 }
 
+/**
+ * Integration validation's source reuse decision (SPEC 10.6): the same
+ * outcome, reason, tier and path count the performance record keeps.
+ */
+export interface ProgressReuse {
+  outcome: "exact-tree" | "applied" | "skipped";
+  reason: string;
+  tier: string | null;
+  /** Paths that differ between the validated source and merged trees. */
+  differingPaths: number;
+  /** Commands that reused a source result; null until validation ends. */
+  reusedCommands: string[] | null;
+}
+
+/** An earlier lifecycle command of the session, kept when a new one starts. */
+export interface ProgressHistoryEntry {
+  command: string;
+  /** `interrupted`: its process ended before it recorded an end. */
+  state: "passed" | "failed" | "interrupted";
+  startedAt: string;
+  finishedAt: string | null;
+  elapsedSeconds: number;
+  error: string | null;
+  reuse: ProgressReuse | null;
+  /** Its steps, without output tails or process samples. */
+  steps: ProgressStep[];
+}
+
+/** Earlier commands kept per session, oldest first. */
+export const HISTORY_LIMIT = 20;
+
 export interface ProgressRecord {
   schema: typeof PROGRESS_SCHEMA;
   sessionId: string | null;
@@ -111,6 +142,10 @@ export interface ProgressRecord {
     tailLines: number;
   };
   steps: ProgressStep[];
+  /** Integration validation's source reuse decision; null when none ran. */
+  reuse: ProgressReuse | null;
+  /** The session's earlier lifecycle commands, oldest first. */
+  history: ProgressHistoryEntry[];
 }
 
 export interface StepHandle {
@@ -143,6 +178,8 @@ interface Tracker {
   record: ProgressRecord;
   steps: StepState_[];
   sessionIds: string[];
+  /** Each bound session's earlier commands, read from its previous record. */
+  history: Map<string, ProgressHistoryEntry[]>;
   dirty: boolean;
   writeTimer: NodeJS.Timeout | undefined;
   writing: Promise<void>;
@@ -202,9 +239,12 @@ export function startProgress(
       elapsedSeconds: 0,
       settings,
       steps: [],
+      reuse: null,
+      history: [],
     },
     steps: [],
     sessionIds: [],
+    history: new Map(),
     dirty: false,
     writeTimer: undefined,
     writing: Promise.resolve(),
@@ -237,6 +277,74 @@ export function bindProgressSession(sessionId: string): void {
   if (!tracker || tracker.sessionIds.includes(sessionId)) return;
   tracker.sessionIds.push(sessionId);
   tracker.record.sessionId ??= sessionId;
+  // Writes queue behind this read, so the previous record is never lost.
+  tracker.writing = tracker.writing.then(() =>
+    loadHistory(tracker, sessionId).catch(() => undefined),
+  );
+  scheduleWrite(tracker, 0);
+}
+
+/** Keep the session's previous record and its history as earlier commands. */
+async function loadHistory(tracker: Tracker, sessionId: string): Promise<void> {
+  let previous: Partial<ProgressRecord>;
+  try {
+    previous = JSON.parse(
+      await readFile(progressPath(sessionId), "utf8"),
+    ) as Partial<ProgressRecord>;
+  } catch {
+    return;
+  }
+  if (previous.schema !== PROGRESS_SCHEMA || !previous.command) return;
+  const earlier = Array.isArray(previous.history) ? previous.history : [];
+  tracker.history.set(
+    sessionId,
+    [...earlier, historyEntry(previous as ProgressRecord)].slice(
+      -HISTORY_LIMIT,
+    ),
+  );
+}
+
+function historyEntry(record: ProgressRecord): ProgressHistoryEntry {
+  const interrupted = record.state === "running";
+  const end = record.finishedAt ?? record.updatedAt ?? null;
+  return {
+    command: record.command,
+    state: record.state === "running" ? "interrupted" : record.state,
+    startedAt: record.startedAt,
+    finishedAt: interrupted ? null : end,
+    elapsedSeconds: record.elapsedSeconds ?? 0,
+    error: record.error ?? null,
+    reuse: record.reuse ?? null,
+    steps: (Array.isArray(record.steps) ? record.steps : []).map((step) => {
+      const { tail: _tail, ...rest } = step;
+      const copy: ProgressStep = { ...rest, liveness: null, noProgress: null };
+      if (interrupted && copy.state === "running") {
+        copy.state = "failed";
+        copy.error ??= "Command stopped while the step was running";
+      } else if (interrupted && copy.state === "pending")
+        copy.state = "skipped";
+      return copy;
+    }),
+  };
+}
+
+/**
+ * Record integration validation's source reuse decision; `reusedCommands`
+ * fills in once validation ends. Does nothing when no command is recorded.
+ */
+export function recordProgressReuse(
+  reuse: Omit<ProgressReuse, "reusedCommands">,
+): void {
+  const tracker = active;
+  if (!tracker) return;
+  tracker.record.reuse = { ...reuse, reusedCommands: null };
+  scheduleWrite(tracker, 0);
+}
+
+export function recordProgressReusedCommands(commands: string[]): void {
+  const tracker = active;
+  if (!tracker?.record.reuse) return;
+  tracker.record.reuse.reusedCommands = [...commands];
   scheduleWrite(tracker, 0);
 }
 
@@ -441,6 +549,9 @@ function snapshot(tracker: Tracker, withTail: boolean): ProgressRecord {
   const record = tracker.record;
   record.updatedAt = new Date(now).toISOString();
   record.elapsedSeconds = seconds(now - Date.parse(record.startedAt));
+  record.history = record.sessionId
+    ? (tracker.history.get(record.sessionId) ?? [])
+    : [];
   record.steps = tracker.steps.map((step) => {
     const copy: ProgressStep = { ...step.record };
     copy.elapsedSeconds = stepElapsed(copy, now);
@@ -466,6 +577,7 @@ async function writeRecord(tracker: Tracker): Promise<void> {
       await writeJsonAtomic(progressPath(sessionId), {
         ...document,
         sessionId,
+        history: tracker.history.get(sessionId) ?? [],
       });
     } catch (error) {
       // Progress is advisory; a failed write must never fail the command.
@@ -812,6 +924,9 @@ export async function readProgress(
       }
       return copy;
     }),
+    // Records written before these fields existed read as empty.
+    reuse: record.reuse ?? null,
+    history: record.history ?? [],
     readAt: new Date(now).toISOString(),
     recorderAlive,
   };

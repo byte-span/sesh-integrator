@@ -11,7 +11,10 @@ import {
   bindProgressSession,
   finishProgress,
   noProgressMark,
+  planProgressStep,
   readProgress,
+  recordProgressReuse,
+  recordProgressReusedCommands,
   sampleProgressNow,
   startProgress,
   type ProgressDocument,
@@ -165,6 +168,70 @@ describe("live progress", () => {
     expect(kinds.at(-1)).toBe("finished");
     // Stream events never carry output tails.
     expect(JSON.stringify(events)).not.toContain("colored line");
+  });
+
+  it("keeps earlier commands' steps and integration's reuse decision across commands", async () => {
+    const { cwd } = await fixture();
+    const quick = [process.execPath, "-e", "console.log('ok')"];
+
+    startProgress("validate");
+    bindProgressSession("session_history");
+    await runValidation([quick], cwd, { sessionId: "session_history" });
+    await finishProgress("passed");
+
+    // A resume whose process dies mid-step leaves a running record behind.
+    startProgress("resume");
+    bindProgressSession("session_history");
+    const handle = planProgressStep("setup command", ["pnpm", "i"], cwd);
+    handle!.running(process.pid);
+    await until(
+      () => readProgress("session_history"),
+      (document) => document.command === "resume" && document.steps.length > 0,
+    );
+
+    startProgress("integrate");
+    bindProgressSession("session_history");
+    recordProgressReuse({
+      outcome: "applied",
+      reason: "the merged tree differs only in docs paths",
+      tier: "docs",
+      differingPaths: 2,
+    });
+    await runValidation([quick], cwd, { sessionId: "session_history" });
+    recordProgressReusedCommands(["pnpm test"]);
+    await finishProgress("passed");
+
+    const document = (await readProgress("session_history"))!;
+    expect(document.command).toBe("integrate");
+    expect(document.reuse).toEqual({
+      outcome: "applied",
+      reason: "the merged tree differs only in docs paths",
+      tier: "docs",
+      differingPaths: 2,
+      reusedCommands: ["pnpm test"],
+    });
+    expect(document.history.map((entry) => entry.command)).toEqual([
+      "validate",
+      "resume",
+    ]);
+    const [validate, resume] = document.history;
+    expect(validate).toMatchObject({ state: "passed", reuse: null });
+    expect(validate!.steps).toHaveLength(1);
+    expect(validate!.steps[0]).toMatchObject({
+      label: "source validation",
+      state: "passed",
+      exitCode: 0,
+    });
+    expect(validate!.steps[0]!.startedAt).not.toBeNull();
+    expect(validate!.steps[0]!.finishedAt).not.toBeNull();
+    expect(validate!.steps[0]!.elapsedSeconds).not.toBeNull();
+    expect(validate!.steps[0]!.tail).toBeUndefined();
+    expect(resume).toMatchObject({ state: "interrupted", finishedAt: null });
+    expect(resume!.steps[0]).toMatchObject({
+      state: "failed",
+      error: "Command stopped while the step was running",
+      liveness: null,
+    });
   });
 
   it("marks a silent, idle step as making no progress without stopping it", async () => {
