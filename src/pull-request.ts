@@ -1,4 +1,5 @@
 import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
+import { fetchRemoteBranchTip, remoteTipSource } from "./git.js";
 import { run } from "./process.js";
 import { targetBranch } from "./promotion.js";
 import type { RepositoryConfig, Session } from "./types.js";
@@ -150,24 +151,17 @@ export async function promoteByPullRequest(
         `Remote ${promotion.remote}/${head} kept moving after ${retryLimit} validated recovery attempts; refusing further automatic retries${detail ? `: ${detail}` : ""}`,
       );
     }
-    const fetched = await run(
-      "git",
-      ["fetch", "--no-tags", promotion.remote, `refs/heads/${head}`],
-      { cwd: repository.path },
+    const fetched = await fetchRemoteBranchTip(
+      repository.path,
+      promotion.remote,
+      head,
     );
-    if (fetched.code !== 0) {
+    if (!fetched.ok) {
       throw new Error(
-        `Could not fetch moved remote target ${promotion.remote}/${head}: ${(fetched.stderr || fetched.stdout).trim()}`,
+        `Could not fetch moved remote target ${promotion.remote}/${head}: ${fetched.detail}`,
       );
     }
-    const remoteCommit = (
-      await checked(
-        "git",
-        ["rev-parse", "FETCH_HEAD"],
-        repository.path,
-        `Could not resolve fetched remote target ${promotion.remote}/${head}`,
-      )
-    ).trim();
+    const remoteCommit = fetched.commit;
     const baseline =
       session.remoteRecoveryBaseline ?? session.targetCommitBeforeIntegration;
     if (!baseline)
@@ -179,7 +173,7 @@ export async function promoteByPullRequest(
     );
     if (advanced.code !== 0) {
       throw new Error(
-        `Remote ${promotion.remote}/${head} history was replaced: ${remoteCommit} is not descended from the locked baseline ${baseline}. Refusing recovery because force-pushed or rewritten history requires manual inspection; no force push was attempted`,
+        `Remote ${promotion.remote}/${head} history was replaced: ${remoteCommit} is not descended from the locked baseline ${baseline}. Refusing recovery because force-pushed or rewritten history requires manual inspection; no force push was attempted. ${remoteTipSource(promotion.remote, head)}`,
       );
     }
     const remoteAlreadyIncluded = await run(

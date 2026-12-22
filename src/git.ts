@@ -338,6 +338,58 @@ export async function refCommit(
   return result.code === 0 ? result.stdout.trim() : null;
 }
 
+let remoteTipFetches = 0;
+
+export type RemoteBranchTip =
+  { ok: true; commit: string } | { ok: false; detail: string };
+
+/**
+ * How {@link fetchRemoteBranchTip} read a tip, for errors that report it, so
+ * a refusal shows the tip came from the remote branch itself (BYT-380).
+ */
+export function remoteTipSource(remote: string, branch: string): string {
+  return `The ${remote}/${branch} tip was read from ${remote} refs/heads/${branch} through a private fetch ref, not FETCH_HEAD.`;
+}
+
+/**
+ * Fetches one remote branch into a private, per-call ref and returns its tip.
+ * It neither writes nor reads FETCH_HEAD: any other fetch in the same
+ * repository (another tool, another process) can overwrite that file between
+ * a fetch and its read, which once made main's tip pass for dev's (BYT-380).
+ */
+export async function fetchRemoteBranchTip(
+  cwd: string,
+  remote: string,
+  branch: string,
+): Promise<RemoteBranchTip> {
+  remoteTipFetches += 1;
+  const ref = `refs/sesh-integrator/fetched/${process.pid}-${Date.now()}-${remoteTipFetches}`;
+  try {
+    const fetched = await run(
+      "git",
+      [
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        remote,
+        `+refs/heads/${branch}:${ref}`,
+      ],
+      { cwd },
+    );
+    if (fetched.code !== 0)
+      return {
+        ok: false,
+        detail: (fetched.stderr || fetched.stdout).trim(),
+      };
+    const commit = await refCommit(cwd, ref);
+    return commit
+      ? { ok: true, commit }
+      : { ok: false, detail: `the fetched ref ${ref} did not resolve` };
+  } finally {
+    await run("git", ["update-ref", "-d", ref], { cwd });
+  }
+}
+
 export async function detectDefaultBranch(cwd: string): Promise<string> {
   const remote = await run(
     "git",

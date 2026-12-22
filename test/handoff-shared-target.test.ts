@@ -10,6 +10,7 @@ import {
   commitFile,
   configureSharedTargetPromotion,
   createFakeGh,
+  createConcurrentFetchGit,
   createFixture,
   createMovingGit,
   exists,
@@ -517,6 +518,54 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     );
   });
 
+  // BYT-380: another tool's fetch of main between the target fetch and its
+  // read rewrote FETCH_HEAD, so main's tip was taken for dev's and refused.
+  it("reads the shared target's real tip when another fetch runs in between", async () => {
+    const fixture = await createFixture();
+    const remote = await configureSharedTargetPromotion(fixture);
+    const fake = await createFakeGh(fixture);
+    await runCliOkWithEnv(
+      fixture,
+      fixture.repo,
+      ["begin", "--summary", "concurrent fetch"],
+      fake.env,
+    );
+    commitFile(fixture.repo, "local.txt", "local\n", "local change");
+    advanceRemote(fixture, remote, "remote.txt", "remote\n");
+    const remoteDev = git(remote, "rev-parse", "refs/heads/dev");
+    const mainWriter = join(fixture.root, "main-writer");
+    git(fixture.root, "clone", remote, mainWriter);
+    git(mainWriter, "config", "user.name", "Remote User");
+    git(mainWriter, "config", "user.email", "remote@example.com");
+    git(mainWriter, "switch", "-C", "main", "origin/main");
+    commitFile(mainWriter, "hotfix.txt", "hotfix\n", "main moved apart");
+    git(mainWriter, "push", "origin", "HEAD:refs/heads/main");
+    const concurrent = await createConcurrentFetchGit(fixture, fake.env);
+
+    const result = await runCli(
+      fixture,
+      fixture.repo,
+      ["integrate", "--summary", "concurrent fetch"],
+      concurrent.env,
+    );
+
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readFile(concurrent.log, "utf8")).toContain("-> 0");
+    const completed = (await sessions(fixture))[0]!;
+    expect(completed.status).toBe("succeeded");
+    expect(completed.remoteRecoveryBaseline).toBe(remoteDev);
+    expect(git(remote, "rev-parse", "refs/heads/dev")).toBe(
+      completed.promotedCommit,
+    );
+    git(
+      fixture.repo,
+      "merge-base",
+      "--is-ancestor",
+      remoteDev,
+      completed.promotedCommit,
+    );
+  });
+
   it("stops explicitly when shared-target history was rewritten", async () => {
     const fixture = await createFixture();
     const remote = await configureSharedTargetPromotion(fixture);
@@ -541,6 +590,9 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     expect(result.stderr).toContain("history was replaced or diverged");
     expect(result.stderr).toContain(
       "Refusing to establish an integration baseline",
+    );
+    expect(result.stderr).toContain(
+      "through a private fetch ref, not FETCH_HEAD",
     );
     const pending = (await sessions(fixture))[0]!;
     expect(pending.promotedCommit).toBeUndefined();
