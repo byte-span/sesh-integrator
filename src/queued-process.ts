@@ -197,6 +197,15 @@ function execute(
         if (termination) await termination;
         // A command must wait for its own children. Do not silently release
         // capacity if a POSIX command backgrounded work or cancellation failed.
+        if (child.pid && process.platform !== "win32" && !termination) {
+          // Kept in the command's output, so validation evidence names them.
+          const stopped = await settleLeftovers(child.pid, slotHeld);
+          if (stopped) {
+            stderr += stopped;
+            process.stderr.write(stopped);
+            progress?.output(stopped);
+          }
+        }
         if (child.pid && process.platform !== "win32" && groupAlive(child.pid))
           throw new QueueOwnershipUncertain(
             `Command process group ${child.pid} still exists after exit; ${slotHeld ? "queue slot retained" : "it ran without a queue slot, so inspect and stop it directly"}.${await stillRunning(child.pid)}`,
@@ -215,6 +224,37 @@ function execute(
       }
     });
   });
+}
+/** How long a finished command's process group may take to empty (BYT-414). */
+let leftoverGraceMs = 10_000;
+/** Shortens the grace period, for tests. */
+export function setLeftoverGrace(ms: number): void {
+  leftoverGraceMs = ms;
+}
+/**
+ * BYT-414: processes still exiting (test workers, a server a test stopped)
+ * get a grace period. A group still alive after it is this command's own: its
+ * processes are named in the output, then stopped, so the command's own exit
+ * code decides the result. Only a group that cannot be stopped keeps the slot.
+ */
+async function settleLeftovers(
+  group: number,
+  slotHeld: boolean,
+): Promise<string | undefined> {
+  for (
+    const deadline = Date.now() + leftoverGraceMs;
+    groupAlive(group) && Date.now() < deadline;
+  )
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  if (!groupAlive(group)) return undefined;
+  const left = await stillRunning(group);
+  try {
+    await terminateTree(group);
+  } catch {
+    // The caller reports the group and keeps the slot.
+    return undefined;
+  }
+  return `Command process group ${group} still had processes ${leftoverGraceMs / 1000}s after the command exited; stopped them${slotHeld ? " and released the queue slot" : ""}.${left} Make the command wait for or stop its own children.\n`;
 }
 function groupAlive(pid: number): boolean {
   try {
