@@ -68,6 +68,43 @@ it.each([
   },
 );
 
+it("runs linux checks through wsl.exe on Windows and directly elsewhere", async () => {
+  await writeFile(
+    join(cwd, "checks.json"),
+    JSON.stringify({
+      checks: { py: ["python3", "-m", "unittest"], js: ["node", "-v"] },
+      linux: ["py"],
+      source: ["py", "js"],
+      integration: ["py"],
+    }),
+  );
+  const original = process.platform;
+  const commands = async (platform: string) => {
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      return (await withChecks(empty, cwd)).sourceValidationCommands;
+    } finally {
+      Object.defineProperty(process, "platform", { value: original });
+    }
+  };
+  expect(await commands("win32")).toEqual([
+    {
+      name: "py",
+      command: ["wsl.exe", "--cd", cwd, "--exec", "python3", "-m", "unittest"],
+    },
+    { name: "js", command: ["node", "-v"] },
+  ]);
+  expect(await commands("linux")).toEqual([
+    { name: "py", command: ["python3", "-m", "unittest"] },
+    { name: "js", command: ["node", "-v"] },
+  ]);
+  await writeFile(
+    join(cwd, "checks.json"),
+    JSON.stringify({ checks: {}, linux: ["x"], source: [], integration: [] }),
+  );
+  await expect(withChecks(empty, cwd)).rejects.toThrow("unknown linux check x");
+});
+
 it("runs the declared parallel group and reports each name, reserving build for integration", async () => {
   const checks = {
     lint: [process.execPath, "-e", "console.log('lint')"],
