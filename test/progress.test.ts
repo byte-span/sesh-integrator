@@ -1,11 +1,17 @@
 // @covers src/progress-command.ts
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DURATION_RUNS,
+  recordCheckDuration,
+  usualCheckDuration,
+} from "../src/check-durations.js";
 import { runValidation } from "../src/process.js";
+import type { ProgressDeclaration } from "../src/test-counter.js";
 import {
   TestCounter,
   bindProgressSession,
@@ -368,6 +374,151 @@ describe("live progress", () => {
       counts(["TAP version 13", "ok 1 - a", "not ok 2 - b", "1..3"]),
     ).toEqual({ runner: "tap", unit: "tests", finished: 2, total: 3 });
     expect(counts(["building", "done"])).toBeNull();
+  });
+
+  it("counts tests from unittest, node --test, bun, cargo and go output", () => {
+    const counts = (lines: string[], declaration?: ProgressDeclaration) => {
+      const counter = new TestCounter(declaration);
+      for (const line of lines) counter.line(line);
+      return counter.counts();
+    };
+    const tests = (runner: string, finished: number, total: number | null) => ({
+      runner,
+      unit: "tests",
+      finished,
+      total,
+    });
+    // unittest -v while running: no total yet, then "Ran N tests" at the end.
+    const unittest = [
+      "test_a (tests.test_x.Case.test_a) ... ok",
+      "test_b (tests.test_x.Case.test_b)",
+      "Says hello ... FAIL",
+      "test_c (tests.test_y.Other.test_c) ... skipped 'needs a GPU'",
+    ];
+    expect(counts(unittest)).toEqual(tests("unittest", 3, null));
+    expect(
+      counts([...unittest, "", "Ran 3 tests in 0.012s", "FAILED (failures=1)"]),
+    ).toEqual(tests("unittest", 3, 3));
+    // A wrapper that prints its total first, declared as a total pattern.
+    expect(
+      counts(["Discovered 40 tests", ...unittest], {
+        runner: "unittest",
+        total: "^Discovered (\\d+) tests",
+      }),
+    ).toEqual(tests("unittest", 3, 40));
+    // node --test spec: suite ends and the failure recap are not tests.
+    expect(
+      counts([
+        "▶ math",
+        "  ✔ adds (0.5ms)",
+        "  ✖ divides (1.2ms)",
+        "✖ math (2.1ms)",
+        "✔ standalone (0.3ms)",
+        "﹣ later (0.1ms) # SKIP",
+        "✖ failing tests:",
+        "✖ divides (1.2ms)",
+      ]),
+    ).toEqual(tests("node-test", 4, null));
+    expect(counts(["✔ a (1ms)", "ℹ tests 1", "ℹ pass 1"])).toEqual(
+      tests("node-test", 1, 1),
+    );
+    // bun test, piped and in a terminal.
+    expect(
+      counts([
+        "test/a.test.ts:",
+        "(pass) adds [0.12ms]",
+        "(fail) divides [0.30ms]",
+        "(skip) later",
+        "1 tests failed:",
+        "(fail) divides [0.30ms]",
+      ]),
+    ).toEqual(tests("bun", 3, null));
+    expect(
+      counts([
+        "✓ adds [0.12ms]",
+        "» later",
+        "Ran 2 tests across 1 file. [5ms]",
+      ]),
+    ).toEqual(tests("bun", 2, 2));
+    // cargo test: each binary's "running N tests" adds to the total.
+    expect(
+      counts([
+        "running 2 tests",
+        "test parse::ok ... ok",
+        "test parse::bad ... FAILED",
+        "test result: FAILED. 1 passed; 1 failed",
+        "running 1 test",
+        "test slow ... ignored, needs network",
+      ]),
+    ).toEqual(tests("cargo", 3, 3));
+    // go test -v counts top-level tests; -json too; plain counts packages.
+    expect(
+      counts([
+        "=== RUN   TestA",
+        "--- PASS: TestA (0.00s)",
+        "    --- PASS: TestA/sub (0.00s)",
+        "--- FAIL: TestB (0.01s)",
+        "ok  \texample.com/a\t0.1s",
+      ]),
+    ).toEqual(tests("go", 2, null));
+    expect(
+      counts([
+        '{"Action":"run","Test":"TestA"}',
+        '{"Action":"pass","Test":"TestA/sub"}',
+        '{"Action":"pass","Test":"TestA"}',
+        '{"Action":"pass","Package":"example.com/a"}',
+      ]),
+    ).toEqual(tests("go", 1, null));
+    expect(
+      counts([
+        "ok  \texample.com/a\t0.1s",
+        "?   \texample.com/b\t[no test files]",
+        "ok  \texample.com/c\t(cached)",
+      ]),
+    ).toEqual({ runner: "go", unit: "packages", finished: 3, total: null });
+  });
+
+  it("keeps each check's usual duration on this worker across restarts", async () => {
+    const { cwd } = await fixture();
+    await execFileAsync("git", ["init", "-q"], { cwd });
+    const run = async (sessionId: string, check: string) => {
+      startProgress("validate");
+      bindProgressSession(sessionId);
+      await runValidation(
+        [{ name: check, command: [process.execPath, "-e", "1"] }],
+        cwd,
+        { sessionId },
+      );
+      await finishProgress("passed");
+      return (await readProgress(sessionId))!.steps[0]!;
+    };
+    const first = await run("session_usual_1", "unit");
+    expect(first).toMatchObject({ check: "unit", usual: null });
+    // A later command, as after a worker restart, reads the kept runs.
+    const second = await run("session_usual_2", "unit");
+    expect(second.usual).toEqual({
+      seconds: first.elapsedSeconds,
+      runs: 1,
+      hostname: hostname(),
+      platform: process.platform,
+    });
+    const third = await run("session_usual_3", "unit");
+    expect(third.usual).toMatchObject({ runs: 2 });
+    expect((await run("session_usual_4", "lint")).usual).toBeNull();
+
+    // The median of recent passed runs, per check and worker.
+    await recordCheckDuration("/repo/.git", "slow", 2400, "w1", "win32");
+    await recordCheckDuration("/repo/.git", "slow", 1800, "w1", "win32");
+    await recordCheckDuration("/repo/.git", "slow", 3000, "w1", "win32");
+    await recordCheckDuration("/repo/.git", "slow", 60, "w2", "linux");
+    expect(
+      await usualCheckDuration("/repo/.git", "slow", "w1", "win32"),
+    ).toEqual({ seconds: 2400, runs: 3, hostname: "w1", platform: "win32" });
+    for (let index = 0; index < DURATION_RUNS; index += 1)
+      await recordCheckDuration("/repo/.git", "slow", 600, "w1", "win32");
+    expect(
+      await usualCheckDuration("/repo/.git", "slow", "w1", "win32"),
+    ).toMatchObject({ seconds: 600, runs: DURATION_RUNS });
   });
 
   it("parses each platform's process table", () => {

@@ -122,7 +122,11 @@ function stepLines(step: ProgressStep, document: ProgressDocument): string[] {
   if (step.exitCode !== null) parts.push(`exit ${step.exitCode}`);
   if (step.tests)
     parts.push(
-      `${step.tests.finished}${step.tests.total !== null ? `/${step.tests.total}` : ""} ${step.tests.unit === "files" ? "test files" : "tests"} finished`,
+      `${step.tests.finished}${step.tests.total !== null ? `/${step.tests.total}` : ""} ${step.tests.unit === "files" ? "test files" : step.tests.unit === "packages" ? "packages" : "tests"} finished`,
+    );
+  if (step.usual)
+    parts.push(
+      `usually ~${formatDuration(step.usual.seconds)} on this worker (${step.usual.runs} run${step.usual.runs === 1 ? "" : "s"})`,
     );
   if (step.state === "running") {
     parts.push(

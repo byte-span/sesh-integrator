@@ -2,7 +2,18 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { detectAutoConfig } from "./auto-config.js";
 import { readConfig } from "./runtime.js";
-import type { Command, RepositoryConfig, ValidationStep } from "./types.js";
+import {
+  inferTestRunner,
+  looksLikeTestCheck,
+  progressDeclarationError,
+  type ProgressDeclaration,
+} from "./test-counter.js";
+import type {
+  Command,
+  RepositoryConfig,
+  ValidationCommandSpec,
+  ValidationStep,
+} from "./types.js";
 import { validationCommandValue } from "./validation.js";
 
 const missing =
@@ -75,6 +86,17 @@ export async function withChecks(
     invalid("linux must be an array of check names");
   for (const name of linux)
     if (!commands.has(name)) invalid("unknown linux check " + name);
+  const progress: Record<string, unknown> =
+    data.progress === undefined
+      ? {}
+      : record(data.progress)
+        ? data.progress
+        : invalid("progress must be an object keyed by check name");
+  for (const [name, declaration] of Object.entries(progress)) {
+    if (!commands.has(name)) invalid("unknown progress check " + name);
+    const error = progressDeclarationError(declaration);
+    if (error) invalid(`progress for ${name}: ${error}`);
+  }
   // Windows hosts run these checks in the WSL2 guest; they use POSIX-only APIs.
   if (process.platform === "win32" && linux.length) {
     for (const name of linux)
@@ -94,7 +116,12 @@ export async function withChecks(
         invalid("unknown check " + String(name));
       if (used.has(name)) invalid("repeated check " + name);
       used.add(name);
-      return { name, command: commands.get(name)! };
+      const declared = progress[name] as ProgressDeclaration | undefined;
+      return {
+        name,
+        command: commands.get(name)!,
+        ...(declared ? { progress: declared } : {}),
+      };
     }
     return value.map((step) => {
       if (!Array.isArray(step)) return resolve(step);
@@ -199,5 +226,38 @@ export async function draftChecks(cwd: string) {
     throw new Error(
       "No checks detected. Create checks.json with checks, source and integration.",
     );
-  return { checks, source, integration };
+  // Name each test check's runner, so its counts never depend on sniffing.
+  const progress: Record<string, ProgressDeclaration> = Object.create(null);
+  for (const [name, command] of Object.entries(checks)) {
+    const runner = await inferTestRunner(command, cwd);
+    if (runner) progress[name] = { runner };
+  }
+  return {
+    checks,
+    source,
+    integration,
+    ...(Object.keys(progress).length ? { progress } : {}),
+  };
+}
+
+/**
+ * Checks that look like test runs but have no way to report test counts:
+ * no checks.json progress declaration and no runner their command shows.
+ */
+export async function checksWithoutTestCounts(
+  steps: ValidationStep[],
+  cwd: string,
+): Promise<string[]> {
+  const entries = new Map<string, ValidationCommandSpec>();
+  for (const step of steps)
+    for (const entry of !Array.isArray(step) && "parallel" in step
+      ? step.parallel
+      : [step])
+      if (!Array.isArray(entry) && entry.name) entries.set(entry.name, entry);
+  const missing: string[] = [];
+  for (const [name, entry] of entries) {
+    if (entry.progress || !looksLikeTestCheck(name, entry.command)) continue;
+    if (!(await inferTestRunner(entry.command, cwd))) missing.push(name);
+  }
+  return missing.sort();
 }

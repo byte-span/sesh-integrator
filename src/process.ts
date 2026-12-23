@@ -217,6 +217,12 @@ export async function runValidation(
             {
               group: group + 1,
               ...(reused ? { reused } : {}),
+              ...(!Array.isArray(entry) && entry.name
+                ? { check: entry.name }
+                : {}),
+              ...(!Array.isArray(entry) && entry.progress
+                ? { progress: entry.progress }
+                : {}),
             },
           );
         },

@@ -1,8 +1,12 @@
+import type { ProgressDeclaration } from "./test-counter.js";
+
 export type Command = [string, ...string[]];
 
 export interface ValidationCommandSpec {
   name?: string;
   command: Command;
+  /** How the check reports test counts (checks.json `progress`). */
+  progress?: ProgressDeclaration;
   resources?: {
     shared?: string[];
     exclusive?: string[];
