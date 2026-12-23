@@ -23,14 +23,13 @@ jobs:
   validate:
     name: ${{ matrix.os }} / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # Git-heavy tests run about four times slower on Windows, where the suite
-    # took 35 to 50 minutes. A stuck test fails within minutes (test watchdog).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 30 }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         # PRs test every system with Node 22 and retain the Linux/Node 22 performance-budget check.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows runs in the sharded windows job below.
+        os: [ubuntu-latest, macos-latest]
         node: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24]') }}
     steps:
       - name: Check out source
@@ -63,13 +62,11 @@ jobs:
         if: runner.os == 'macOS'
         run: mkdir -p "$RUNNER_TEMP/sesh-benchmark-diagnostics"
 
-      # The pretest script builds dist before Vitest starts. Windows starts
-      # processes about four times slower, so it runs two test workers to fit
-      # the job limit (one elsewhere, from the 4-CPU build queue budget).
+      # The pretest script builds dist before Vitest starts. One worker per
+      # test command comes from the 4-CPU build queue budget.
       - name: Build and test
         env:
           SESH_INTEGRATOR_BENCHMARK_DIAGNOSTICS_DIR: ${{ runner.os == 'macOS' && format('{0}/sesh-benchmark-diagnostics', runner.temp) || '' }}
-          SESH_VITEST_MAX_WORKERS: ${{ runner.os == 'Windows' && '2' || '' }}
         run: pnpm test
 
       - name: Check performance budgets
@@ -110,3 +107,104 @@ jobs:
           path: ${{ runner.temp }}/sesh-benchmark-diagnostics/
           if-no-files-found: warn
           retention-days: 7
+
+  # Git-heavy tests start hundreds of processes, which Windows makes several
+  # times slower: one job took 35 to 60 minutes (BYT-401). This job splits the
+  # suite into six shards balanced by measured file time
+  # (test/shard-sequencer.ts), and runs them from a Dev Drive with Defender's
+  # real-time scanning off. Both changes apply only to the disposable hosted
+  # runner VM, which is deleted after the job.
+  windows:
+    name: windows-latest / Node ${{ matrix.node }} / shard ${{ matrix.shard }} of 6
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24]') }}
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      # A Dev Drive (ReFS, with antivirus filters kept off it) holds the
+      # checkout, pnpm store and temp folder. On a self-hosted runner this step
+      # changes nothing on the machine and the job runs from the workspace.
+      - name: Prepare Dev Drive and Defender
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_KIND -ne 'github-hosted') {
+            Write-Warning 'Not a GitHub-hosted runner: leaving drives and Defender unchanged.'
+            "CI_WORK=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+            exit 0
+          }
+          $vhd = Join-Path $env:RUNNER_TEMP 'dev-drive.vhdx'
+          $partition = New-VHD -Path $vhd -SizeBytes 20GB -Dynamic |
+            Mount-VHD -Passthru |
+            Initialize-Disk -PartitionStyle GPT -Passthru |
+            New-Partition -AssignDriveLetter -UseMaximumSize
+          try {
+            $volume = $partition | Format-Volume -DevDrive -Confirm:$false -Force
+            $kind = 'Dev Drive'
+          } catch {
+            # Older images cannot format a Dev Drive; plain ReFS still helps.
+            Write-Warning "Dev Drive unavailable ($($_.Exception.Message)); using ReFS."
+            $volume = $partition | Format-Volume -FileSystem ReFS -Confirm:$false -Force
+            $kind = 'ReFS'
+          }
+          $drive = "$($volume.DriveLetter):"
+          if ($kind -eq 'Dev Drive') {
+            fsutil devdrv trust $drive
+            fsutil devdrv enable /disallowAv
+          }
+          foreach ($folder in 'work', 'tmp', 'pnpm-store') {
+            New-Item -ItemType Directory -Path "$drive\$folder" | Out-Null
+          }
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Add-MpPreference -ExclusionPath "$drive\", $env:GITHUB_WORKSPACE, $env:RUNNER_TOOL_CACHE, "$env:ProgramFiles\Git"
+            Add-MpPreference -ExclusionProcess 'git.exe', 'node.exe', 'sh.exe', 'bash.exe'
+            Write-Output "Defender real-time monitoring off: $((Get-MpPreference).DisableRealtimeMonitoring)"
+          } catch {
+            Write-Warning "Defender settings unchanged: $($_.Exception.Message)"
+          }
+          Write-Output "$kind ready at $drive"
+          "CI_WORK=$drive\work" >> $env:GITHUB_ENV
+          "TEMP=$drive\tmp" >> $env:GITHUB_ENV
+          "TMP=$drive\tmp" >> $env:GITHUB_ENV
+          "npm_config_store_dir=$drive\pnpm-store" >> $env:GITHUB_ENV
+
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Copy source to the Dev Drive
+        if: env.CI_WORK != github.workspace
+        run: Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE '*') -Destination $env:CI_WORK -Recurse -Force
+
+      - name: Install pnpm from package.json
+        uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: ${{ env.CI_WORK }}
+        run: pnpm install --frozen-lockfile
+
+      # The pretest script builds dist before Vitest starts. Each shard runs
+      # three workers on the runner's four CPUs.
+      - name: Build and test
+        working-directory: ${{ env.CI_WORK }}
+        env:
+          SESH_VITEST_MAX_WORKERS: '3'
+        run: pnpm test -- --shard=${{ matrix.shard }}/6 --reporter=json "--outputFile.json=$env:RUNNER_TEMP\vitest-shard.json"
+
+      - name: Summarize shard
+        if: always()
+        working-directory: ${{ env.CI_WORK }}
+        run: node scripts/ci-shard-summary.mjs "$env:RUNNER_TEMP\vitest-shard.json" ${{ matrix.shard }} 6

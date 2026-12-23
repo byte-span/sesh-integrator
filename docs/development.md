@@ -376,6 +376,16 @@ or `Test tier: core (src/lock.ts is locking code; 37 quick files, 9 core slow fi
 
 - In CI (`CI` is set), so every pull request to `dev` or `main` runs it on
   Linux, macOS and Windows, including the shared `dev` to `main` PR after merges.
+  Windows splits it into six parallel jobs with `--shard=<i>/6`, run from a
+  Dev Drive with Defender's real-time scanning off on the hosted runner.
+  Shards are balanced by the seconds per file in `test/shard-weights.json`
+  (`test/shard-sequencer.ts`); a file missing from it counts as a typical quick
+  or slow file. Each shard's job summary lists its files and test counts.
+
+To refresh the shard weights after tests grow or move, run the full suite with
+`pnpm build && CI=1 pnpm exec vitest run --reporter=json --outputFile=report.json`
+and set each file's weight to its rounded seconds (`endTime - startTime`).
+
 - With `pnpm test:full`, `--full` or `SESH_TEST_TIER=full`.
 - When Git finds no base branch or no changes.
 
