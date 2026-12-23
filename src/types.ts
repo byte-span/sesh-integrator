@@ -259,6 +259,22 @@ export interface RemoteRecoveryRefresh {
   validationFailure?: ValidationFailureRecord;
 }
 
+/** An unpushed local target promotion moved back to a commit the remote holds. */
+export interface WithdrawnLocalPromotion {
+  /** Session whose unpushed promotion the target held. */
+  sessionId: string;
+  /** Local target commit withdrawn, still kept under `preservedRef`. */
+  fromCommit: string;
+  /** Commit the local target was restored to, already on the remote. */
+  toCommit: string;
+  withdrawnAt: string;
+  /** `remote_replay`: at the start of the owner's replay; `diverged_target`: by a later integration. */
+  reason: "remote_replay" | "diverged_target";
+  preservedRef: string;
+  /** The integration staging branch moved back with the target. */
+  stagingRestored: boolean;
+}
+
 export interface LocalTargetRecovery {
   baseCommit: string;
   targetCommit: string;
@@ -485,6 +501,16 @@ export interface Session {
    * first. Refreshes do not count as remote recovery attempts.
    */
   remoteRecoveryRefreshHistory?: RemoteRecoveryRefresh[];
+  /**
+   * A validated remote replay committed but not yet pushed. The local target
+   * moves to it only after the push succeeds (BYT-413).
+   */
+  remoteReplayCommit?: string;
+  /**
+   * Unpushed local target promotions moved back off the target, so a later
+   * session does not find the target diverged from its remote (BYT-413).
+   */
+  withdrawnLocalPromotions?: WithdrawnLocalPromotion[];
   recoveryPhase?:
     | "merge"
     | "post_integration"

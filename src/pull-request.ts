@@ -48,7 +48,8 @@ export async function promoteByPullRequest(
   let headCommit =
     promotion.mode === "session-branch"
       ? session.readyCommit
-      : session.promotedCommit;
+      : // A validated replay is pushed before the local target moves to it.
+        (session.remoteReplayCommit ?? session.promotedCommit);
   if (!headCommit) {
     throw new Error(
       `Pull-request promotion is missing the ${promotion.mode === "session-branch" ? "ready" : "promoted"} commit`,
@@ -199,7 +200,7 @@ export async function promoteByPullRequest(
       break;
     }
     await recoverSharedTarget(remoteCommit);
-    headCommit = session.promotedCommit!;
+    headCommit = session.remoteReplayCommit ?? session.promotedCommit!;
   }
 
   const existing = await checked(
