@@ -319,7 +319,8 @@ it("blocks an existing session before mutation and recovers the same session aft
   await fs.writeFile(allow, "allow\n");
   await command(["capabilities", "--mode", "automatic"], session.worktreePath);
   await command(["capabilities", "--recheck"], session.worktreePath);
-  await command(["resume"], session.worktreePath);
+  // The validation gate is outside the code, so repeating it needs --retry.
+  await command(["resume", "--retry", "the gate opened"], session.worktreePath);
   const finished = JSON.parse(await fs.readFile(sessionPath, "utf8"));
   expect(finished.id).toBe(session.id);
   expect(finished.status).toBe("succeeded");

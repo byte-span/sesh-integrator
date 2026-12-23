@@ -618,6 +618,23 @@ it.skipIf(process.platform === "win32")(
     await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
   },
 );
+it.skipIf(process.platform === "win32")(
+  "retains the slot and names the process a finished command left running",
+  async () => {
+    const script =
+      "const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)','left-behind'],{stdio:'ignore'});console.log('LEFT='+c.pid);c.unref();";
+    const run = launch(
+      `import {runQueued} from ${JSON.stringify(queuedModule)};await runQueued(process.execPath,['-e',${JSON.stringify(script)}],${JSON.stringify(queueRoot())},'leaves a child');`,
+    );
+    const { output } = await run.done;
+    const left = /LEFT=(\d+)/.exec(output)![1]!;
+    process.kill(Number(left), "SIGKILL");
+    expect(output).toContain("queue slot retained. Still running: ");
+    expect(output).toMatch(new RegExp(`${left} \\(.*left-behind\\)`));
+    const [entry] = await queueEntries();
+    await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
+  },
+);
 it("applies decreased capacity without interrupting admitted work", async () => {
   await config(2);
   const a = await acquireBuildSlot(

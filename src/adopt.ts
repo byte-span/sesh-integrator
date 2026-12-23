@@ -57,7 +57,7 @@ import type {
  * description: docs/commands.md#adopt.
  */
 export const ADOPT_USAGE =
-  'Usage: seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]';
+  'Usage: seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--retry "<what changed>"] [--json]';
 
 /** Exit status when a session exists but is not promoted. */
 export const ADOPT_INCOMPLETE_EXIT = 3;

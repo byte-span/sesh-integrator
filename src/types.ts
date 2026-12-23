@@ -459,6 +459,8 @@ export interface Session {
   sourceValidatedTree?: string;
   validationCacheEntries?: ValidationCacheEntry[];
   validationFailure?: ValidationFailureRecord;
+  /** Validation commands never run again on the same tree without `--retry`. */
+  failedValidations?: FailedValidation[];
   /** Failing tests in files the session did not change that passed on rerun. */
   validationReruns?: ValidationRerun[];
   integratedCommit?: string;
@@ -625,6 +627,19 @@ export interface RecoveryBundleManifest {
   previousManifestHash?: string;
 }
 
+/** A validation command that reached a failing verdict on an exact tree. */
+export interface FailedValidation {
+  tree: string;
+  command: Command;
+  fingerprint: string;
+  phase: "source" | "integration";
+  failedAt: string;
+  message: string;
+  logPath?: string;
+  /** The `--retry` reason this failure was last run again for. */
+  retryReason?: string;
+}
+
 export interface ValidationFailureRecord {
   phase: "source" | "integration";
   command: Command;
@@ -638,6 +653,8 @@ export interface ValidationFailureRecord {
   message: string;
   /** Exit code of the failed command; absent when it could not be run. */
   exitCode?: number;
+  /** The command was killed by a signal, so it reached no verdict. */
+  interrupted?: true;
   /** Bounded, best-effort secret-redacted tail of the failed command output. */
   outputTail?: { stdout: string; stderr: string; truncated: boolean };
   /** Full redacted output under the runtime logs directory. */
@@ -782,6 +799,8 @@ export interface SessionIndexEntry {
 
 export interface CommandResult {
   code: number;
+  /** The signal that killed the command, when one did. */
+  signal?: string;
   stdout: string;
   stderr: string;
 }

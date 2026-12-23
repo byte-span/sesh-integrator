@@ -38,6 +38,7 @@ import { finishProgress, startProgress } from "./progress.js";
 import { progressCommand } from "./progress-command.js";
 import type { RolloutDisposition } from "./types.js";
 import { incidentCommand } from "./incident.js";
+import { allowRepeatedValidation } from "./repeat-validation.js";
 import { cleanupGuidanceCommand } from "./cleanup-guidance.js";
 import { dashboardCommand } from "./dashboard.js";
 import { webDashboardCommand } from "./dashboard-web.js";
@@ -123,6 +124,11 @@ async function dispatch(
   progressStream?: (event: Record<string, unknown>) => void,
 ): Promise<unknown> {
   let document: unknown;
+  if (["adopt", "validate", "integrate", "resume"].includes(command ?? "")) {
+    const retry = takeRetryOption(args);
+    args = retry.args;
+    allowRepeatedValidation(retry.reason);
+  }
   const instrument = new Set([
     "adopt",
     "begin",
@@ -635,6 +641,42 @@ function parseCommitOptions(args: string[]): {
   return { message, ...(sessionId ? { sessionId } : {}) };
 }
 
+/**
+ * Takes `--retry "<what changed>"` out of the arguments. Values of other
+ * options are skipped, so a summary that reads "--retry" stays a summary.
+ */
+function takeRetryOption(args: string[]): { args: string[]; reason?: string } {
+  const valued = new Set([
+    "--summary",
+    "--session",
+    "--rollout",
+    "--follow-up",
+    "--batch-with",
+    "--harness",
+    "--policy-file",
+  ]);
+  const rest: string[] = [];
+  let reason: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (argument === "--retry") {
+      const value = args[index + 1]?.trim();
+      if (!value || value.startsWith("--") || reason !== undefined)
+        throw new CodedError(
+          "usage",
+          '--retry takes what changed since the failure, once: --retry "<what changed>"',
+        );
+      reason = value.slice(0, 500);
+      index += 1;
+      continue;
+    }
+    rest.push(argument);
+    if (valued.has(argument) && index + 1 < args.length)
+      rest.push(args[(index += 1)]!);
+  }
+  return { args: rest, ...(reason === undefined ? {} : { reason }) };
+}
+
 function parseSessionOption(args: string[]): string | undefined {
   if (args.length === 0) return undefined;
   if (args.length === 2 && args[0] === "--session" && args[1]) return args[1];
@@ -741,12 +783,12 @@ Usage:
   seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
   seshx begin --summary "..." [--harness codex|claude|antigravity|grok] [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
   seshx commit --message "..." [--session <session-id>]
-  seshx validate [--session <session-id>] [--progress-json]
+  seshx validate [--session <session-id>] [--retry "<what changed>"] [--progress-json]
   seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
-  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--batch-with <session-id>]... [--json] [--progress-json]
-  seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
+  seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--batch-with <session-id>]... [--retry "<what changed>"] [--json] [--progress-json]
+  seshx resume [--session <session-id>] [--accept-staged-resolution] [--retry "<what changed>"] [--json] [--progress-json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
-  seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--json]
+  seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--retry "<what changed>"] [--json]
   seshx guidance cloud-sandbox
   seshx queue [status | configure --concurrency <unlimited|auto|1-64> | configure --full-validations <unlimited|1-64> | configure --wait-seconds <1-86400> | recover <entry-id> --confirmed-stopped]
   seshx status [--session <session-id>]

@@ -40,6 +40,7 @@ import {
   recordBatchValidationRecovery,
   recordStagingCommitRecovery,
 } from "./recovery.js";
+import { ValidationAlreadyFailed } from "./repeat-validation.js";
 import {
   readConfig,
   readSession,
@@ -802,6 +803,8 @@ async function recordFailure(
     session.status = error.record.exhausted
       ? "validation_pending"
       : "needs_review";
+  } else if (error instanceof ValidationAlreadyFailed) {
+    session.status = "validation_pending";
   } else if (session.status !== "promotion_pending") {
     session.status = "needs_review";
   }

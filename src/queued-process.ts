@@ -9,7 +9,9 @@ import { withCleanup } from "./file-lock.js";
 import { spawnFailure } from "./execution-error.js";
 import { spawnTarget } from "./executable.js";
 import { recordSubprocess } from "./performance.js";
+import { processSnapshot, withCommandLines } from "./process-tree.js";
 import { planProgressStep, type StepHandle } from "./progress.js";
+import { redactSecrets } from "./redaction.js";
 import type { CommandResult } from "./types.js";
 
 // One handler per process even for large parallel groups. The abort stays sticky
@@ -188,7 +190,7 @@ function execute(
     child.once("error", (error) => {
       spawnError = spawnFailure(command, cwd, error);
     });
-    child.once("close", async (code) => {
+    child.once("close", async (code, killedBy) => {
       signal.removeEventListener("abort", cancel);
       recordSubprocess(Number(process.hrtime.bigint() - started) / 1e6);
       try {
@@ -197,12 +199,17 @@ function execute(
         // capacity if a POSIX command backgrounded work or cancellation failed.
         if (child.pid && process.platform !== "win32" && groupAlive(child.pid))
           throw new QueueOwnershipUncertain(
-            `Command process group ${child.pid} still exists after exit; ${slotHeld ? "queue slot retained" : "it ran without a queue slot, so inspect and stop it directly"}.`,
+            `Command process group ${child.pid} still exists after exit; ${slotHeld ? "queue slot retained" : "it ran without a queue slot, so inspect and stop it directly"}.${await stillRunning(child.pid)}`,
           );
         if (signal.aborted)
           throw new QueueCancellation("Build queue cancelled");
         if (spawnError) throw spawnError;
-        resolve({ code: code ?? 1, stdout, stderr });
+        resolve({
+          code: code ?? 1,
+          ...(killedBy ? { signal: killedBy } : {}),
+          stdout,
+          stderr,
+        });
       } catch (error) {
         reject(error);
       }
@@ -215,6 +222,24 @@ function groupAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+/** Names what is left of a process group, so its source can be found after it ends. */
+async function stillRunning(group: number): Promise<string> {
+  try {
+    const left = (await processSnapshot()).filter(
+      (entry) => entry.pgid === group,
+    );
+    if (left.length === 0) return "";
+    const named = (await withCommandLines(left.slice(0, 5))).map(
+      (entry) =>
+        `${entry.pid} (${redactSecrets(entry.commandLine ?? entry.name).slice(0, 200)})`,
+    );
+    const more = left.length - named.length;
+    return ` Still running: ${named.join(", ")}${more ? ` and ${more} more` : ""}.`;
+  } catch {
+    // The process table can't be read: the group ID above still identifies it.
+    return "";
   }
 }
 async function terminateTree(pid: number): Promise<void> {

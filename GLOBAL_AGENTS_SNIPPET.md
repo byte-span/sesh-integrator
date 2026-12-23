@@ -211,11 +211,12 @@ At completion:
    ```
 
 3. Run `seshx validate`. Treat the complete failure output and exit code
-   as evidence, not a verdict about whether the failure is deterministic. If
-   retrying is plausibly safe, rerun the unchanged validation for at most three
-   total attempts. Stop after repeated failure or evidence of a code defect; do
-   not integrate without successful validation or edit code merely to make a
-   retry pass.
+   as evidence, not a verdict about whether the failure is deterministic. Never
+   rerun it on unchanged code: the CLI refuses it. Fix the cause and commit.
+   Pass `--retry "<what changed>"` only when the user asked for a retry or
+   something outside the code that caused the failure was fixed, and name it.
+   Otherwise stop and report. Do not integrate without successful validation or
+   edit code merely to make a retry pass.
 4. Run `seshx integrate --summary "<concise completion summary>"
 --rollout <none|applied|automated|manual>`. Every integration must classify
    external-state rollout. `manual` also requires one or more explicit
@@ -234,10 +235,12 @@ At completion:
    the reported blocking condition without disturbing user state, and run
    `seshx resume`. Do not claim success until promotion and configured
    post-integration checks complete.
-7. For `validation_pending`, inspect the preserved evidence and incident, then
-   autonomously run `seshx resume` in the same session when retrying is
-   safe, for at most three total attempts. Do not start a new session merely to
-   retry integration.
+7. For `validation_pending`, inspect the preserved evidence and incident. Run
+   `seshx resume` in the same session once what it validates has changed; it
+   refuses the same failed tree without `--retry "<what changed>"`, under the
+   same conditions as for `validate`. For a failure outside validation, resume
+   when retrying is safe, for at most three total attempts. Do not start a new
+   session merely to retry integration.
 8. Report the session, source commit, staging integration commit, target branch
    and promoted commit, pull-request URL when present, and every required manual
    follow-up step. Requests for concision never override these required fields.

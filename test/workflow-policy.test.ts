@@ -38,6 +38,10 @@ const SKILL_RELEASES = [
     version: "0.1.5",
     hash: "sha256:194f3a40bd26f57888cd7f1d759366cb886c8cb9af4ceb3cb9edaa905164a54d",
   },
+  {
+    version: "0.1.6",
+    hash: "sha256:31a1ac05f78b4c0dba37fbb76cffa9258a1edebaa3bc33d5083648bf4a185571",
+  },
 ];
 
 describe("bundled workflow trigger policy", () => {
@@ -127,7 +131,7 @@ describe("bundled workflow trigger policy", () => {
     }
   });
 
-  it("lets the agent retry plausibly transient validation failures", async () => {
+  it("never repeats a failed validation on unchanged code, and bounds safe retries of other failures", async () => {
     const policies = await Promise.all([
       readFile(join(process.cwd(), "GLOBAL_AGENTS_SNIPPET.md"), "utf8"),
       readFile(
@@ -137,7 +141,8 @@ describe("bundled workflow trigger policy", () => {
     ]);
 
     for (const policy of policies) {
-      expect(policy).toMatch(/retry/i);
+      expect(policy).toMatch(/never\s+rerun\s+it\s+on\s+unchanged\s+code/i);
+      expect(policy).toContain('--retry "<what changed>"');
       expect(policy).toMatch(/safe/i);
       expect(policy).toMatch(/three\s+total\s+attempts/i);
       expect(policy).toMatch(/evidence, not (?:a )?verdict/i);

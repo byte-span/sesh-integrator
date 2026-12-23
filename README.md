@@ -269,9 +269,13 @@ Two validation failures usually come from the environment, not the code:
   the fix and rerun `seshx validate`.
 - **Tests that refuse to run inside a Git checkout fail at random**, sometimes
   with no output. Concurrent Codex sessions' bwrap sandboxes briefly create
-  `/tmp/.git`. Confirm with a direct test run, then rerun `seshx validate`
-  unchanged, at most three attempts in all. Never touch the other session or
+  `/tmp/.git`. Confirm with a direct test run, then run
+  `seshx validate --retry "/tmp/.git is gone"`. Never touch the other session or
   `/tmp/.git`.
+- **`validate` or `resume` says validation already failed on this exact code.**
+  A failed check never runs again on the same code. Commit a change, or pass
+  `--retry "<what changed>"` if you fixed something outside the code
+  ([details](docs/commands.md#repeating-a-failed-validation)).
 
 ## Boundaries worth knowing
 
