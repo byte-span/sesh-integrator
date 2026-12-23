@@ -4,6 +4,7 @@ import { registerFixtureCheck } from "./fixture-validation.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFile,
   chmod,
   mkdir,
   mkdtemp,
@@ -76,9 +77,11 @@ async function createUncheckedFixture(
   );
   await mkdir(fixture.repo, { recursive: true });
   git(fixture.repo, "init", "-b", "main");
-  git(fixture.repo, "config", "user.name", "Test User");
-  git(fixture.repo, "config", "user.email", "test@example.com");
-  git(fixture.repo, "config", "commit.gpgSign", "false");
+  // One file write instead of three `git config` processes per fixture.
+  await appendFile(
+    join(fixture.repo, ".git", "config"),
+    "[user]\n\tname = Test User\n\temail = test@example.com\n[commit]\n\tgpgSign = false\n",
+  );
   await writeFile(join(fixture.repo, "shared.txt"), sharedContents ?? "base\n");
   git(fixture.repo, "add", "shared.txt");
   git(fixture.repo, "commit", "-m", "base");
