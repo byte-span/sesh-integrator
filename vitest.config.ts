@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import { plannedWorkers, resolveTestWorkers } from "./src/worker-budget.js";
+import WeightedShardSequencer from "./test/shard-sequencer.js";
 
 export default defineConfig(async () => {
   // Size workers from the build queue and what the machine has free, so runs
@@ -35,6 +36,8 @@ export default defineConfig(async () => {
         "./test/test-watchdog.ts",
       ],
       maxWorkers: workers.maxWorkers,
+      // `--shard=i/n` splits files by measured time, not count.
+      sequence: { sequencer: WeightedShardSequencer },
     },
   };
 });
