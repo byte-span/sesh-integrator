@@ -1,4 +1,4 @@
-import { withChecks } from "./checks.js";
+import { checksWithoutTestCounts, withChecks } from "./checks.js";
 import {
   QueueCancellation,
   QueueOwnershipUncertain,
@@ -1435,6 +1435,14 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
     await withChecks(repository, source.worktreePath),
     paths,
   );
+  const uncounted = await checksWithoutTestCounts(
+    validation.sourceCommands,
+    source.worktreePath,
+  ).catch(() => []);
+  if (uncounted.length)
+    process.stderr.write(
+      `Warning: no way to report test counts for ${uncounted.join(", ")}; add a progress declaration to checks.json (docs/configuration.md, Test progress). Validation continues.\n`,
+    );
   const queueBypass = validationQueueBypass(validation);
   process.stdout.write(
     `Validation tier: ${validation.name} (${paths.length} changed path(s))${queueBypass ? "; lightweight, bypasses the build queue" : ""}\n`,

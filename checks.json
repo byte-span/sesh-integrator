@@ -32,6 +32,9 @@
       "TASKS.json"
     ]
   },
+  "progress": {
+    "test": { "runner": "vitest" }
+  },
   "source": [["format:check", "typecheck", "test"]],
   "integration": [["format:check", "typecheck", "test"], "build"],
   "tiers": [

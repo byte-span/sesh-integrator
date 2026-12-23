@@ -6,8 +6,19 @@ import {
   processTree,
   withCommandLines,
 } from "./process-tree.js";
+import {
+  checkRepository,
+  recordCheckDuration,
+  usualCheckDuration,
+  type UsualDuration,
+} from "./check-durations.js";
 import { redactSecrets } from "./redaction.js";
 import { runtimePaths, writeJsonAtomic } from "./runtime.js";
+import {
+  TestCounter,
+  type ProgressDeclaration,
+  type TestCounts,
+} from "./test-counter.js";
 
 /**
  * Live progress of a running lifecycle command (validate, integrate, resume).
@@ -56,12 +67,8 @@ export interface NoProgressMark {
   waitingOn: ProgressProcess[];
 }
 
-export interface TestCounts {
-  runner: "vitest" | "jest" | "pytest" | "tap";
-  unit: "files" | "tests";
-  finished: number;
-  total: number | null;
-}
+export { TestCounter, type TestCounts } from "./test-counter.js";
+export type { UsualDuration } from "./check-durations.js";
 
 export interface ProgressStep {
   id: string;
@@ -85,6 +92,10 @@ export interface ProgressStep {
   lastOutputAt: string | null;
   outputLines: number;
   tests: TestCounts | null;
+  /** The checks.json check name; null for unnamed commands. */
+  check: string | null;
+  /** How long the check's recent passed runs took on this worker. */
+  usual: UsualDuration | null;
   liveness: StepLiveness | null;
   noProgress: NoProgressMark | null;
   /** Last output lines; present in the file and with `seshx progress --tail`. */
@@ -186,6 +197,8 @@ interface Tracker {
   sampleTimer: NodeJS.Timeout | undefined;
   streamTimer: NodeJS.Timeout | undefined;
   sampling: boolean;
+  /** Usual-duration reads and writes; awaited before the record ends. */
+  durations: Promise<unknown>[];
   stream: ((event: Record<string, unknown>) => void) | undefined;
   writeWarned: boolean;
 }
@@ -251,6 +264,7 @@ export function startProgress(
     sampleTimer: undefined,
     streamTimer: undefined,
     sampling: false,
+    durations: [],
     stream: options.stream,
     writeWarned: false,
   };
@@ -375,6 +389,7 @@ export async function finishProgress(
       error instanceof Error ? error.message : String(error),
     );
   emit(tracker, "finished");
+  await Promise.allSettled(tracker.durations);
   await tracker.writing;
   tracker.dirty = true;
   await writeRecord(tracker);
@@ -388,7 +403,14 @@ export function planProgressStep(
   label: string,
   command: string[],
   cwd: string,
-  options: { group?: number; reused?: string } = {},
+  options: {
+    group?: number;
+    reused?: string;
+    /** The checks.json check name; its usual duration is read and kept. */
+    check?: string;
+    /** The check's checks.json progress declaration. */
+    progress?: ProgressDeclaration;
+  } = {},
 ): StepHandle | undefined {
   const tracker = active;
   if (!tracker) return undefined;
@@ -412,18 +434,62 @@ export function planProgressStep(
       lastOutputAt: null,
       outputLines: 0,
       tests: null,
+      check: options.check ?? null,
+      usual: null,
       liveness: null,
       noProgress: null,
     },
     tail: [],
     partial: "",
-    counter: new TestCounter(),
+    counter: new TestCounter(options.progress),
     previousCpu: undefined,
     noProgressReported: false,
   };
   tracker.steps.push(state);
   scheduleWrite(tracker);
+  if (options.check) {
+    const check = options.check;
+    tracker.durations.push(
+      (async () => {
+        const repository = await checkRepository(cwd);
+        if (!repository) return;
+        const usual = await usualCheckDuration(
+          repository,
+          check,
+          tracker.record.hostname,
+          tracker.record.platform,
+        );
+        if (!usual) return;
+        state.record.usual = usual;
+        scheduleWrite(tracker, 0);
+      })().catch(() => undefined),
+    );
+  }
   return handleFor(tracker, state);
+}
+
+/** Keep a passed, executed check's duration for its usual duration. */
+function keepDuration(tracker: Tracker, step: StepState_): void {
+  const record = step.record;
+  if (!record.check || record.reused || !record.startedAt || !record.finishedAt)
+    return;
+  const seconds = stepElapsed(record, Date.now());
+  if (seconds === null) return;
+  const check = record.check;
+  tracker.durations.push(
+    (async () => {
+      const repository = await checkRepository(record.cwd);
+      if (!repository) return;
+      await recordCheckDuration(
+        repository,
+        check,
+        seconds,
+        tracker.record.hostname,
+        tracker.record.platform,
+        record.finishedAt!,
+      );
+    })().catch(() => undefined),
+  );
 }
 
 function handleFor(tracker: Tracker, step: StepState_): StepHandle {
@@ -494,6 +560,7 @@ function end(
   record.exitCode = exitCode;
   if (error) record.error = redactSecrets(error);
   record.noProgress = null;
+  if (state === "passed") keepDuration(tracker, step);
   scheduleWrite(tracker, 0);
   emit(tracker, "step_finished", record.id);
 }
@@ -793,85 +860,6 @@ export function formatDuration(totalSeconds: number): string {
   return `${rest}s`;
 }
 
-/**
- * Best-effort test counts from common runners' plain output. Returns true
- * when a line changed the counts.
- */
-export class TestCounter {
-  private runner: TestCounts["runner"] | undefined;
-  private files = new Set<string>();
-  private finished = 0;
-  private total: number | null = null;
-
-  line(line: string): boolean {
-    let match;
-    // pytest: "collected 120 items" then "... [ 45%]".
-    if ((match = /^collected (\d+) items?/.exec(line))) {
-      this.runner = "pytest";
-      this.total = Number(match[1]);
-      return true;
-    }
-    if (
-      this.runner === "pytest" &&
-      (match = /\[\s*(\d{1,3})%\]\s*$/.exec(line))
-    ) {
-      this.finished = Math.round((Number(match[1]) / 100) * (this.total ?? 0));
-      return true;
-    }
-    // Vitest and Jest summaries give the file total at the end.
-    if ((match = /^\s*Test Files\s+.*\((\d+)\)\s*$/.exec(line))) {
-      this.runner = "vitest";
-      this.total = Number(match[1]);
-      this.finished = Math.max(this.files.size, this.total);
-      return true;
-    }
-    if ((match = /^\s*Test Suites:.*?(\d+) total/.exec(line))) {
-      this.runner = "jest";
-      this.total = Number(match[1]);
-      this.finished = Math.max(this.files.size, this.total);
-      return true;
-    }
-    // A finished test file: "✓ test/a.test.ts (5 tests) 12ms", "PASS src/a.spec.js".
-    if (
-      (match =
-        /^\s*(?:[✓✔×✗❯↓]|PASS|FAIL)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\b/.exec(
-          line,
-        ))
-    ) {
-      this.runner ??= /^\s*(?:PASS|FAIL)\b/.test(line) ? "jest" : "vitest";
-      if (this.files.has(match[1]!)) return false;
-      this.files.add(match[1]!);
-      this.finished = Math.max(this.finished, this.files.size);
-      return true;
-    }
-    // TAP: "1..120" plan and top-level "ok 3 - name" results.
-    if ((match = /^1\.\.(\d+)\s*$/.exec(line))) {
-      this.runner ??= "tap";
-      if (this.runner !== "tap") return false;
-      this.total = Number(match[1]);
-      return true;
-    }
-    if ((match = /^(?:not )?ok (\d+)\b/.exec(line))) {
-      this.runner ??= "tap";
-      if (this.runner !== "tap") return false;
-      this.finished = Math.max(this.finished, Number(match[1]));
-      return true;
-    }
-    return false;
-  }
-
-  counts(): TestCounts | null {
-    if (!this.runner) return null;
-    return {
-      runner: this.runner,
-      unit:
-        this.runner === "vitest" || this.runner === "jest" ? "files" : "tests",
-      finished: this.finished,
-      total: this.total,
-    };
-  }
-}
-
 export interface ReadProgressOptions {
   /** Include up to this many tail lines per step (max 200). */
   tail?: number;
@@ -913,7 +901,12 @@ export async function readProgress(
       : seconds(now - Date.parse(record.startedAt)),
     steps: record.steps.map((step) => {
       const { tail, ...rest } = step;
-      const copy: ProgressStep = { ...rest };
+      // Records written before these fields existed read them as null.
+      const copy: ProgressStep = {
+        ...rest,
+        check: rest.check ?? null,
+        usual: rest.usual ?? null,
+      };
       if (step.state === "running" && !finished) {
         copy.elapsedSeconds = stepElapsed(copy, now);
         copy.noProgress = noProgressMark(copy, now, threshold);

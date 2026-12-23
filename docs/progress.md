@@ -109,6 +109,13 @@ added within the schema version, never removed or retyped.
         "finished": 118,
         "total": 240
       },
+      "check": "test",
+      "usual": {
+        "seconds": 840,
+        "runs": 6,
+        "hostname": "build-01",
+        "platform": "linux"
+      },
       "liveness": {
         "sampledAt": "2026-12-15T10:12:00.000Z",
         "alive": true,
@@ -220,10 +227,18 @@ it starts):
   matches the lockfile. It is its own step, after the failed `setup command`
   step when that ran in the same command.
 - `lastOutputAt`, `outputLines`: the last output line's time and the line count.
-- `tests`: best-effort counts from the output, or null. `vitest` and `jest`
-  count finished test files (the total appears in their final summary);
-  `pytest` counts tests from `collected N items` and `[ NN%]`; TAP counts
-  `ok N` lines against the `1..N` plan.
+- `tests`: best-effort counts from the output, or null:
+  `{ runner, unit, finished, total }`. `total` is set up front where the
+  runner prints one (pytest, cargo, TAP plans first), else from its final
+  summary, else null. `runner` is `vitest`, `jest`, `pytest`, `tap`,
+  `unittest`, `node-test`, `bun`, `cargo`, `go`, or `pattern` when only a
+  checks.json declaration's patterns counted. `unit` is `files` (vitest,
+  jest), `packages` (plain `go test`) or `tests`. A checks.json `progress`
+  declaration wins over detection; see
+  [Test progress](configuration.md#test-progress).
+- `check`: the checks.json check name, or null for unnamed commands.
+- `usual`: how long the check usually takes on this worker, or null with no
+  passed run yet; see [Usual duration](#usual-duration).
 - `tail` (file and `--tail` only): the last output lines, ANSI colors removed,
   secrets redacted.
 
@@ -268,6 +283,26 @@ growth (`basis: "output_and_cpu"`) for `settings.noProgressSeconds`, default
 (`basis: "output_only"`). `waitingOn` lists the processes it is waiting on.
 The mark clears when output or CPU growth resumes. seshx also prints one line
 to stderr the first time a step is marked.
+
+## Usual duration
+
+Each time a named check passes after running (not reused), seshx keeps its
+duration for that repository, check name and worker (hostname and platform).
+Later steps of the same check carry `usual`:
+
+```json
+"usual": { "seconds": 2400, "runs": 7, "hostname": "win-w-dly-480", "platform": "win32" }
+```
+
+- `seconds`: the median of the last 10 passed runs on this worker.
+- `runs`: how many runs the median uses.
+- Together with `elapsedSeconds` a reader can say "usually ~40m on this
+  worker, 33m so far". `seshx progress` prints it beside the step.
+
+Durations live in `<runtime>/check-durations/<repository-hash>.json`, keyed by
+the repository's Git common directory, so every worktree of a repository
+shares them and they survive restarts. Failed runs are not kept. Reading or
+writing them never fails or delays a command.
 
 ## Settings
 

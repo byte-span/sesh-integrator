@@ -78,6 +78,84 @@ runs as `wsl.exe --cd <tree> --exec <command>` in the default WSL2 distribution,
 which needs the tools and a checkout it can read. Other platforms run them
 unchanged. Each name must be a defined check.
 
+#### Test progress
+
+Every test check should report a test count while it runs, so live progress
+can say how far it is ("118/240 tests finished"). seshx recognises common
+runners from their output by itself. Add a `progress` entry for a check when
+its command doesn't show the runner (a wrapper script, `make test`) or the
+output can't tell. A declaration wins over detection. `seshx draft-checks`
+fills it in for runners it can see, and `seshx doctor` and `seshx validate`
+warn about test checks with no way to report counts.
+
+```json
+{
+  "checks": {
+    "test": ["make", "test"],
+    "lint": ["make", "lint"]
+  },
+  "progress": {
+    "test": { "runner": "unittest" },
+    "lint": { "runner": "none" }
+  },
+  "source": ["lint", "test"],
+  "integration": ["test"]
+}
+```
+
+Fields of a `progress` entry, keyed by check name:
+
+- `runner`: one of the runners below, or `none` for a check without tests
+  (it also silences the warning).
+- `total`: a regular expression whose first group is the total, for output
+  that prints it up front, such as `"^Found (\\d+) tests"`.
+- `finished`: a regular expression matching one finished test, or whose first
+  group is the finished count. With a `runner`, it replaces the runner's own
+  count.
+- `unit`: `tests`, `files` or `packages`, when the default is wrong.
+
+An entry needs a `runner` or a `finished` pattern. Counts are reported only:
+a check whose output matches nothing still runs and passes as before.
+
+| `runner`    | Command                        | What it counts                                                  |
+| ----------- | ------------------------------ | --------------------------------------------------------------- |
+| `vitest`    | `vitest run`                   | Finished test files; the total comes in the summary             |
+| `jest`      | `jest`                         | Finished test files; the total comes in the summary             |
+| `pytest`    | `python -m pytest`             | Tests against `collected N items`, total up front               |
+| `unittest`  | `python -m unittest -v`        | `... ok` lines; total from `Ran N tests` at the end             |
+| `node-test` | `node --test`                  | Spec reporter `✔`/`✖` lines; total from `ℹ tests N`             |
+| `bun`       | `bun test`                     | `(pass)`/`(fail)` lines; total from `Ran N tests across` at end |
+| `cargo`     | `cargo test`                   | `test x ... ok` lines against each binary's `running N tests`   |
+| `go`        | `go test ./...` (`-v`/`-json`) | Top-level tests with `-v` or `-json`, else finished packages    |
+| `tap`       | Any TAP reporter               | `ok N` lines against the `1..N` plan                            |
+
+Without `-v`, Python unittest prints only dots and its total at the end, so
+add `-v` to count while it runs. One example per runner:
+
+```json
+{
+  "progress": {
+    "web": { "runner": "vitest" },
+    "app": { "runner": "jest" },
+    "py": { "runner": "pytest" },
+    "py-legacy": { "runner": "unittest" },
+    "node": { "runner": "node-test" },
+    "bun": { "runner": "bun" },
+    "rust": { "runner": "cargo" },
+    "go": { "runner": "go" },
+    "tap": { "runner": "tap" },
+    "custom": {
+      "total": "^Running (\\d+) cases",
+      "finished": "^CASE \\S+ (?:PASS|FAIL)"
+    }
+  }
+}
+```
+
+seshx also keeps how long each check's recent passed runs took on this worker
+and shows the usual duration beside the running step; see
+[Live progress](progress.md#usual-duration).
+
 Optional `tiers` use the first entry whose paths cover every changed file.
 For example, `{"name":"tests","paths":["tests/**"],"source":["test"],"integration":["test"]}`
 inside the tiers array selects only tests. Empty lists can explicitly exempt

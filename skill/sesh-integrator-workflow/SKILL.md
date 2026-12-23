@@ -228,7 +228,11 @@ when adding or changing languages, test frameworks, linters, formatters or
 build tools. Without a file, existing registered checks still work. If neither
 exists, run `seshx draft-checks` at the root, review the proposed commands and
 parallel groups, and commit the reviewed file with the change. See
-`docs/configuration.md` in sesh-integrator for the format.
+`docs/configuration.md` in sesh-integrator for the format. Every test check
+should report test counts: when its command hides the runner (a wrapper
+script or Make target), add a `progress` entry naming it, such as
+`"progress": {"test": {"runner": "unittest"}}`, and run Python unittest
+with `-v`. Use `{"runner": "none"}` for checks without tests.
 
 Check which tree supplies the plan before relying on a `checks.json` edit.
 This CLI reads the source worktree for source checks and the merged tree for
