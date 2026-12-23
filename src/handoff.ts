@@ -92,6 +92,10 @@ import {
   ValidationAlreadyFailed,
 } from "./repeat-validation.js";
 import { recordValidationReruns } from "./unchanged-file-rerun.js";
+import {
+  recoverDivergedTarget,
+  withdrawLocalPromotion,
+} from "./target-withdrawal.js";
 import { failedIncludesText } from "./config-include.js";
 import {
   DEFAULT_INTEGRATION_BRANCH,
@@ -2493,12 +2497,23 @@ async function captureTargetExpectation(
           ["merge-base", "--is-ancestor", commit, remote],
           { cwd: repository.path },
         );
-        if (remoteContainsLocal.code !== 0) {
+        if (remoteContainsLocal.code === 0) {
+          await promoteValidatedCommit(repository, remote, commit);
+        } else if (
+          // BYT-413: a target holding only a known session's unpushed
+          // integration is restored to the remote; anything else is refused.
+          !(await recoverDivergedTarget({
+            repository,
+            session,
+            remoteName: promotion.remote,
+            local: commit,
+            remote,
+          }))
+        ) {
           throw new Error(
-            `Remote ${promotion.remote}/${branch} history was replaced or diverged: fetched ${remote}, local target ${commit}. Refusing to establish an integration baseline; inspect the remote history manually. ${remoteTipSource(promotion.remote, branch)}`,
+            `Remote ${promotion.remote}/${branch} history was replaced or diverged: fetched ${remote}, local target ${commit}. No unfinished session records ${commit} as its unpushed integration. Refusing to establish an integration baseline; inspect the remote history manually. ${remoteTipSource(promotion.remote, branch)}`,
           );
         }
-        await promoteValidatedCommit(repository, remote, commit);
         commit = remote;
       }
       session.remoteRecoveryBaseline = remote;
@@ -2834,6 +2849,8 @@ async function completePullRequestPromotion(
     session.pullRequestUrl = pullRequestUrl;
     session.remotePromotedAt = new Date().toISOString();
   }
+  await writeSession(session);
+  await promoteReplayAfterPush(repository, session);
   session.status = "succeeded";
   await archiveRecoveryBundle(session);
   delete session.recoveryPhase;
@@ -2860,11 +2877,12 @@ async function isExactCleanWorktree(
 }
 
 /**
- * Chooses where to replay a validated commit on a moved remote target. The
- * shared integration worktree is used only when it is exactly clean at the
- * validated commit; it may hold another session's unfinished merge, which is
- * never reset, cleaned or aborted. Otherwise the session replays in its own
- * detached worktree: a recorded one still clean at that commit, or a new one.
+ * Chooses where to replay a validated commit on a moved remote target: always
+ * a session-owned detached worktree (a recorded one still clean at that
+ * commit, or a new one). The shared integration worktree holds the staging
+ * branch; a failed replay left there would pin staging to unpushed work
+ * (BYT-413), and it may hold another session's unfinished merge, which is
+ * never reset, cleaned or aborted.
  */
 async function selectRemoteRecoveryWorktree(
   repository: RepositoryConfig,
@@ -2886,21 +2904,6 @@ async function selectRemoteRecoveryWorktree(
     )
       return { path: owned, detached: true };
   }
-  const shared = join(
-    (await worktreePaths(repository.path)).worktrees,
-    session.repositoryId,
-  );
-  if (!(await pathExists(shared)))
-    await relocateMovedIntegrationWorktree(repository, session, shared);
-  if (
-    await isExactCleanWorktree(
-      repository,
-      shared,
-      validated,
-      repository.integrationBranch,
-    )
-  )
-    return { path: shared, detached: false };
   const path = join(
     (await worktreePaths(repository.path)).recoveryWorktrees,
     session.id,
@@ -2908,10 +2911,9 @@ async function selectRemoteRecoveryWorktree(
   );
   await mkdir(dirname(path), { recursive: true });
   await git(["worktree", "add", "--detach", path, validated], repository.path);
-  if (await pathExists(shared))
-    process.stdout.write(
-      `Shared integration worktree ${shared} is not clean at ${validated}; replaying on the remote target in session-owned worktree ${path} and leaving the shared worktree untouched\n`,
-    );
+  process.stdout.write(
+    `Replaying on the remote target in session-owned worktree ${path}\n`,
+  );
   return { path, detached: true };
 }
 
@@ -2948,6 +2950,7 @@ async function recoverMovedRemoteTarget(
     session.remoteRecoveryBaseline = session.targetCommitBeforeIntegration;
   }
   session.remoteRecoveryAttempts = (session.remoteRecoveryAttempts ?? 0) + 1;
+  await withdrawRejectedPromotion(repository, session, remoteCommit);
   session.recoveryPhase = "remote_promotion";
   session.conflictIntegrationHead = context.head;
   session.awaitingConflictResolution = true;
@@ -2972,6 +2975,48 @@ async function recoverMovedRemoteTarget(
     throw new Error(session.latestError);
   }
   await validateRemoteRecoveryAndContinue(repository, session, worktree);
+}
+
+/**
+ * BYT-413: the push of this session's locally promoted commit was rejected
+ * because the remote moved. Until a replay is validated and pushed, the local
+ * target goes back to the commit it held before this session promoted, which
+ * the remote already contains, so a failed or abandoned replay never leaves
+ * it diverged. The promoted commit stays as the session's validated commit
+ * and under a preservation ref; the target moves on once the replay is pushed.
+ */
+async function withdrawRejectedPromotion(
+  repository: RepositoryConfig,
+  session: Session,
+  remoteCommit: string,
+): Promise<void> {
+  const promoted = session.promotedCommit;
+  const before = session.targetCommitBeforeIntegration;
+  const branch = targetBranch(repository);
+  if (!promoted || !before || promoted === before) return;
+  if (
+    (await refCommit(repository.path, `refs/heads/${branch}`)) !== promoted ||
+    !(await commitContains(repository.path, before, remoteCommit))
+  )
+    return;
+  const outcome = await withdrawLocalPromotion(
+    repository,
+    session.id,
+    promoted,
+    before,
+    "remote_replay",
+  );
+  if ("blocked" in outcome) {
+    process.stderr.write(
+      `Warning: ${branch} keeps the unpushed ${promoted} of ${session.id} while it replays on the remote: ${outcome.blocked}. If the replay does not finish, a later integration restores ${branch} once it is no longer checked out.\n`,
+    );
+    return;
+  }
+  (session.withdrawnLocalPromotions ??= []).push(outcome.withdrawn);
+  await writeSession(session);
+  process.stdout.write(
+    `Moved ${branch} back from the unpushed ${promoted} to ${before} until the replay of ${session.id} is validated and pushed.\n`,
+  );
 }
 
 /**
@@ -3213,19 +3258,44 @@ async function validateRemoteRecoveryAndContinue(
   }
   session.integratedCommit = replayed;
   session.integratedAt = new Date().toISOString();
-  if (!session.promotedCommit) {
-    throw new Error(
-      "Remote recovery is missing the previously promoted commit",
-    );
-  }
-  session.targetCommitBeforeIntegration = session.promotedCommit;
+  // BYT-413: the local target moves to the replay only after it is pushed
+  // (promoteReplayAfterPush); a failed push or later stop leaves it alone.
+  session.remoteReplayCommit = replayed;
+  session.recoveryPhase = "pull_request";
   session.awaitingConflictResolution = false;
   delete session.conflictIntegrationHead;
+  await writeSession(session);
+}
+
+/**
+ * BYT-413: once the validated replay is on the remote, fast-forward the local
+ * target to it and run post-integration checks there. The target may have
+ * been moved back or restored since the original promotion, so the
+ * expectation is its current commit, which the replay must contain.
+ */
+async function promoteReplayAfterPush(
+  repository: RepositoryConfig,
+  session: Session,
+): Promise<void> {
+  const replay = session.remoteReplayCommit;
+  if (!replay) return;
+  const branch = targetBranch(repository);
+  const local = await refCommit(repository.path, `refs/heads/${branch}`);
+  if (!local) throw new Error(`Target branch not found: ${branch}`);
+  if (
+    local !== replay &&
+    !(await commitContains(repository.path, local, replay))
+  )
+    throw new PromotionBlockedError(
+      `The replay ${replay} of ${session.id} is pushed, but local ${branch} at ${local} is not an ancestor of it, so ${branch} was left unchanged. Inspect ${branch}; once it is an ancestor of ${replay}, run seshx resume --session ${session.id}.`,
+    );
+  session.targetCommitBeforeIntegration = local;
+  delete session.remoteReplayCommit;
   await writeSession(session);
   await runPostIntegrationAndPromote(
     repository,
     session,
-    worktree,
+    session.integrationWorktreePath ?? repository.path,
     true,
     false,
   );

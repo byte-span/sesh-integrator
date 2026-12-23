@@ -314,16 +314,21 @@ For shared-target promotion only, a rejected non-force push may recover when
 the fetched remote target is provably descended from the session's recorded
 target baseline. Merge that exact fetched commit into the validated integration
 branch, preserve conflicts for current-session resolution, run full integration
-validation and post-integration checks again, atomically advance the local
-target, and retry the non-force push at most three times. Persist the fetched
-commit, original remote baseline, attempt count, and recovery phase before
-merging so interruption remains resumable.
+validation again, and retry the non-force push at most three times. Only after
+the push succeeds, atomically advance the local target to the replay and run
+post-integration checks. Before replaying, move the local target back from the
+session's rejected, unpushed promotion to the commit the remote already holds,
+preserving the withdrawn commit under a ref. Persist the fetched commit,
+original remote baseline, attempt count, and recovery phase before merging so
+interruption remains resumable.
 
 Fetch the shared remote target under the repository lock immediately before
 recording the integration baseline. Fast-forward local target state to a normal
-remote advancement before merging the session. Treat a fetched tip that has
-replaced or diverged from the locked baseline as rewritten history and stop
-without pushing. Hosting branch protection must prohibit force pushes and
+remote advancement before merging the session. When the local target holds
+only an unfinished session's unpushed integration, restore it to the fetched
+tip, preserving that commit under a ref and naming the session. Treat any other
+fetched tip that has replaced or diverged from the locked baseline as rewritten
+history and stop without pushing. Hosting branch protection must prohibit force pushes and
 deletion and require fast-forward-compatible shared-target updates.
 
 ## 6. `init`
