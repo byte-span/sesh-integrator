@@ -429,6 +429,7 @@ async function runValidationCommand(
             if (rerun === "passed") return true;
             throw await failure(message, attempt, {
               ...evidence,
+              ...(wasInterrupted(result) ? { interrupted: true } : {}),
               ...(rerun ? { unchangedFileRerun: rerun } : {}),
             });
           }
@@ -541,7 +542,7 @@ async function runValidationCommand(
     message: string,
     attempts: number,
     evidence: ValidationOutputEvidence &
-      Pick<ValidationFailureRecord, "unchangedFileRerun"> = {},
+      Pick<ValidationFailureRecord, "unchangedFileRerun" | "interrupted"> = {},
   ): Promise<ValidationFailure> {
     // Queue load separates resource contention from a code defect. Output
     // evidence exists only when the command ran to an exit code.
@@ -597,6 +598,17 @@ async function runValidationPreparation(cwd: string): Promise<void> {
       );
     }
   }
+}
+
+/**
+ * Killed rather than finished: by a signal, or by one its shell reports as
+ * 128 + SIGINT, SIGKILL or SIGTERM (Ctrl-C has its own status on Windows).
+ */
+function wasInterrupted(result: CommandResult): boolean {
+  return (
+    result.signal !== undefined ||
+    [130, 137, 143, 0xc000013a].includes(result.code)
+  );
 }
 
 export function commandFingerprint(command: Command): string {

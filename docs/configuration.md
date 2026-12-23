@@ -370,21 +370,52 @@ resumable with `seshx resume`.
 In shared-target mode, a non-fast-forward push caused by an advanced remote
 target is recovered automatically. The tool fetches the exact remote target,
 merges it into the validated staging integration, runs full integration
-validation and post-integration checks again, promotes the rebuilt commit
-locally, and retries the normal push. Recovery is limited to three attempts.
-Conflicts are preserved for `seshx resume`; validation failures,
-ambiguous ancestry, and continued remote movement stop safely. The fetched
-commit and attempt count are persisted so interrupted recovery is resumable.
+validation again, retries the normal push, and only then moves the local target
+to the rebuilt commit and runs post-integration checks there. Recovery is
+limited to three attempts. Conflicts are preserved for `seshx resume`;
+validation failures, ambiguous ancestry, and continued remote movement stop
+safely. The fetched commit and attempt count are persisted so interrupted
+recovery is resumable.
 
-Recovery replays in the shared integration worktree only when that worktree is
-exactly clean at the session's validated commit. Otherwise, for example while
-it holds another session's unfinished merge, the session replays in its own
-detached worktree under `recovery-worktrees/<session-id>/`: its local-target
-recovery worktree when that is still clean at the validated commit, or a new
-`remote-*` worktree created there. The shared worktree and any merge in it are
-never reset, cleaned or aborted, and the staging branch is advanced only when
-no worktree has it checked out; otherwise it fast-forwards to the promoted
-target at the next integration.
+The local target never holds unpushed replay work. When the first push is
+rejected, the target (and the staging branch, when it holds the same commit) is
+moved back from the session's unpushed promotion to the commit it held before,
+which the remote already contains. The withdrawn commit stays the session's
+validated commit and is kept under
+`refs/codex-handoff/withdrawn/<session-id>/<commit>`; the session records it in
+`withdrawnLocalPromotions`. A failed, interrupted or abandoned replay therefore
+leaves the target where a later session can fast-forward it. A target checked
+out in a worktree is never moved back; the tool warns and leaves it.
+
+Recovery always replays in the session's own detached worktree under
+`recovery-worktrees/<session-id>/`: its local-target recovery worktree when
+that is still clean at the validated commit, or a new `remote-*` worktree
+created there. The shared integration worktree and any merge in it are never
+reset, cleaned or aborted, and the staging branch is advanced only when no
+worktree has it checked out; otherwise it fast-forwards to the promoted target
+at the next integration.
+
+### Recovering a target left diverged by an unpushed replay
+
+Older coordinators moved the local target to a replay before pushing it, so a
+replay that then failed validation left the target diverged from the remote.
+Every later integration stopped with "history was replaced or diverged".
+
+`seshx integrate` now recovers this by itself. When the fetched remote does not
+contain the local target, it looks for an unfinished session (not `succeeded`
+and never pushed) that records the target's commit as its promoted or
+integrated commit. If every commit the remote lacks is that session's own work,
+the tool keeps the commit under `refs/codex-handoff/withdrawn/...`, restores the
+target to the remote tip, records the restore on both sessions and continues.
+The output names the session. That session keeps its work; resume it to
+replay on the newer remote.
+
+Nothing is restored, and integration stops naming the session, when the target
+also carries commits that are neither the session's nor on the remote (a real
+rewrite), or when the target is checked out in a worktree. In the second case,
+switch that worktree to another branch, keeping any changes, and run the same
+command again. A diverged target that no session owns is still refused as
+rewritten remote history.
 
 When a replay's validation failed, `seshx resume` fetches the remote target
 again. If it still points at the replayed commit, the preserved merge is
@@ -606,7 +637,9 @@ concurrent. Commands default to an unclassified, resumable failure after one
 attempt. A non-zero exit is evidence, not a deterministic verdict. A command
 declared transient uses bounded exponential backoff; omitted retry values
 default to three attempts, 250 ms initial backoff, and a 2 s cap. Legacy
-`deterministic` declarations are accepted but treated as unclassified.
+`deterministic` declarations are accepted but treated as unclassified. Once a
+command has failed (a transient one after its last attempt), it
+[does not run again on the same code](commands.md#repeating-a-failed-validation).
 
 A failed command's record keeps a bounded, redacted tail of its stdout and
 stderr, the path of a full redacted log under `<runtime>/logs/validation/`, the

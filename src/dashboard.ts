@@ -112,6 +112,10 @@ export function actionArguments(
     args.push("--summary", input.summary.trim(), "--rollout", input.rollout);
     for (const followUp of input.followUps) args.push("--follow-up", followUp);
   }
+  // A person choosing the action is the retry a recorded failure waits for.
+  // Only a CLI that knows --retry records these failures.
+  if (row.session!.failedValidations?.length)
+    args.push("--retry", "Requested from the dashboard");
   return args;
 }
 

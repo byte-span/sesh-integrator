@@ -145,8 +145,16 @@ describe.sequential("sesh-integrator repository workflow", () => {
           );
           git(recovering.integrationWorktreePath, "add", "shared.txt");
         } else await writeFile(gate, "pass");
-        // Resume rebuilds the recovery worktree on the same fetched target.
-        await runCliOkWithEnv(fixture, fixture.repo, ["resume"], fake.env);
+        // Resume rebuilds the recovery worktree on the same fetched target. The
+        // gate is outside the code, so repeating its validation needs --retry.
+        await runCliOkWithEnv(
+          fixture,
+          fixture.repo,
+          mode === "conflict"
+            ? ["resume"]
+            : ["resume", "--retry", "the gate opened"],
+          fake.env,
+        );
       } else expect(integrated.code, integrated.stderr).toBe(0);
       const completed = (await sessions(fixture))[0]!;
       expect(completed.status).toBe("succeeded");

@@ -259,6 +259,22 @@ export interface RemoteRecoveryRefresh {
   validationFailure?: ValidationFailureRecord;
 }
 
+/** An unpushed local target promotion moved back to a commit the remote holds. */
+export interface WithdrawnLocalPromotion {
+  /** Session whose unpushed promotion the target held. */
+  sessionId: string;
+  /** Local target commit withdrawn, still kept under `preservedRef`. */
+  fromCommit: string;
+  /** Commit the local target was restored to, already on the remote. */
+  toCommit: string;
+  withdrawnAt: string;
+  /** `remote_replay`: at the start of the owner's replay; `diverged_target`: by a later integration. */
+  reason: "remote_replay" | "diverged_target";
+  preservedRef: string;
+  /** The integration staging branch moved back with the target. */
+  stagingRestored: boolean;
+}
+
 export interface LocalTargetRecovery {
   baseCommit: string;
   targetCommit: string;
@@ -459,6 +475,8 @@ export interface Session {
   sourceValidatedTree?: string;
   validationCacheEntries?: ValidationCacheEntry[];
   validationFailure?: ValidationFailureRecord;
+  /** Validation commands never run again on the same tree without `--retry`. */
+  failedValidations?: FailedValidation[];
   /** Failing tests in files the session did not change that passed on rerun. */
   validationReruns?: ValidationRerun[];
   integratedCommit?: string;
@@ -483,6 +501,16 @@ export interface Session {
    * first. Refreshes do not count as remote recovery attempts.
    */
   remoteRecoveryRefreshHistory?: RemoteRecoveryRefresh[];
+  /**
+   * A validated remote replay committed but not yet pushed. The local target
+   * moves to it only after the push succeeds (BYT-413).
+   */
+  remoteReplayCommit?: string;
+  /**
+   * Unpushed local target promotions moved back off the target, so a later
+   * session does not find the target diverged from its remote (BYT-413).
+   */
+  withdrawnLocalPromotions?: WithdrawnLocalPromotion[];
   recoveryPhase?:
     | "merge"
     | "post_integration"
@@ -625,6 +653,19 @@ export interface RecoveryBundleManifest {
   previousManifestHash?: string;
 }
 
+/** A validation command that reached a failing verdict on an exact tree. */
+export interface FailedValidation {
+  tree: string;
+  command: Command;
+  fingerprint: string;
+  phase: "source" | "integration";
+  failedAt: string;
+  message: string;
+  logPath?: string;
+  /** The `--retry` reason this failure was last run again for. */
+  retryReason?: string;
+}
+
 export interface ValidationFailureRecord {
   phase: "source" | "integration";
   command: Command;
@@ -638,6 +679,8 @@ export interface ValidationFailureRecord {
   message: string;
   /** Exit code of the failed command; absent when it could not be run. */
   exitCode?: number;
+  /** The command was killed by a signal, so it reached no verdict. */
+  interrupted?: true;
   /** Bounded, best-effort secret-redacted tail of the failed command output. */
   outputTail?: { stdout: string; stderr: string; truncated: boolean };
   /** Full redacted output under the runtime logs directory. */
@@ -782,6 +825,8 @@ export interface SessionIndexEntry {
 
 export interface CommandResult {
   code: number;
+  /** The signal that killed the command, when one did. */
+  signal?: string;
   stdout: string;
   stderr: string;
 }

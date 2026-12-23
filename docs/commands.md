@@ -42,12 +42,12 @@ seshx draft-checks
 seshx register [repo-path] [--auto-config] [--setup-command '<json-array>']... [--moved-from <old-path>]
 seshx begin --summary "Implement feature" [--create-worktree] [--no-auto-branch] [--depends-on <session-id>]... [--policy-file <path>] [--sync-target] [--json]
 seshx commit --message "Implement feature" [--session <session-id>]
-seshx validate [--session <session-id>] [--progress-json]
+seshx validate [--session <session-id>] [--retry "<what changed>"] [--progress-json]
 seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
-seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--progress-json]
-seshx resume [--session <session-id>] [--accept-staged-resolution] [--json] [--progress-json]
+seshx integrate --summary "Implemented feature and tests" --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--session <session-id>] [--retry "<what changed>"] [--progress-json]
+seshx resume [--session <session-id>] [--accept-staged-resolution] [--retry "<what changed>"] [--json] [--progress-json]
 seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
-seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness <name>] [--policy-file <path>] [--sync-target] [--json]
+seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness <name>] [--policy-file <path>] [--sync-target] [--retry "<what changed>"] [--json]
 seshx guidance cloud-sandbox
 seshx incident <ticket-id>
 seshx status [--session <session-id>]
@@ -537,6 +537,25 @@ seshx validate
 seshx integrate --summary "Implemented comment editing and tests" --rollout none
 ```
 
+#### Repeating a failed validation
+
+A check that failed never runs again on the same code. `validate`, `integrate`,
+`resume` and `adopt` refuse with "Validation already failed on this exact code;
+nothing changed" (error code `validation_already_failed`) and name the earlier
+failure and its log. The session keeps its state. To go on:
+
+- change the code and commit it. A target that moved also makes new code to
+  check, when `resume` rebuilds on it;
+- or, when you want the same code checked again, or fixed something outside it
+  that caused the failure, run the same command once with
+  `--retry "<what changed>"`. If it fails again, it is refused again.
+
+The dashboard's validate, integrate and resume actions pass `--retry`, since a
+person chose them. A check that was killed, could not start, or timed out
+waiting for a resource says nothing about the code and can simply be rerun.
+
+#### Rollout and follow-ups
+
 Every integration must classify external-state rollout as `none`, `applied`,
 `automated`, or `manual`. Manual rollout requires at least one explicit
 `--follow-up`. This technology-neutral contract covers any change whose effect
@@ -743,7 +762,8 @@ Do not run it from the integration worktree. It resumes only the matching
 `needs_review`, `validation_pending`, or `promotion_pending` session and refuses changed source snapshots, mismatched merge
 commits, unresolved files, or a moved integration branch. It also retries an
 unchanged clean merge after validation or commit creation failed, but only when
-the staged tree exactly matches Git's reconstructed merge tree.
+the staged tree exactly matches Git's reconstructed merge tree. After a failed
+validation that also needs [`--retry`](#repeating-a-failed-validation).
 
 If an older coordinator repeatedly recreates a recovery conflict, install a
 compatible fixed release, then run its absolute CLI path from the original source

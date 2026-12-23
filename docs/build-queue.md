@@ -278,7 +278,11 @@ before releasing their slots. POSIX uses an owned process group with bounded
 TERM/KILL escalation; Windows uses `taskkill /T /F` for the current child.
 Commands must wait for their own children and must not daemonize or recursively
 invoke queued integrator commands. If termination cannot be verified, the slot
-is retained for inspection. Cancellation is never a cached validation success
+is retained for inspection. When a command ends but leaves a child running
+(POSIX), its group gets 10 seconds to empty. Processes still in it then are
+named in the command's output and stopped, and the command's own exit code
+decides the result, so a passing step stays passed. Only a group that cannot
+be stopped keeps the slot, and that error names its processes. Cancellation is never a cached validation success
 or an automatic transient retry.
 
 The admission mutex is a short-lived exclusive loopback listener. It accepts no

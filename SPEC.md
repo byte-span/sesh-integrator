@@ -264,9 +264,16 @@ Failures default to unclassified and run once. A non-zero exit is preserved as
 evidence, never promoted to a deterministic verdict. Explicitly transient
 failures retry with bounded exponential backoff (three attempts by default).
 Every integration validation failure preserves the exact merge and command
-metadata in `validation_pending`; `resume` reacquires resources and reruns the
-unchanged validation after the agent assesses the evidence. Legacy
-`deterministic` declarations remain readable but are treated as unclassified.
+metadata in `validation_pending`. Legacy `deterministic` declarations remain
+readable but are treated as unclassified.
+
+A command that failed on an exact tree never runs again on that tree in the
+same session (`session.failedValidations`): `validate`, `integrate`, `resume`
+and `adopt` refuse with `validation_already_failed`, keep the session's state
+and record no new incident. A new commit or a moved target makes another tree.
+`--retry "<what changed>"` overrides the refusal for one invocation and is
+recorded. A command that never reached a verdict (it could not start, timed out
+waiting for a resource, or was killed) is not remembered.
 
 `defaultTargetBranch` is an optional global policy. Target resolution uses an
 explicit repository `targetBranch` first, then `defaultTargetBranch`, then the
@@ -307,16 +314,21 @@ For shared-target promotion only, a rejected non-force push may recover when
 the fetched remote target is provably descended from the session's recorded
 target baseline. Merge that exact fetched commit into the validated integration
 branch, preserve conflicts for current-session resolution, run full integration
-validation and post-integration checks again, atomically advance the local
-target, and retry the non-force push at most three times. Persist the fetched
-commit, original remote baseline, attempt count, and recovery phase before
-merging so interruption remains resumable.
+validation again, and retry the non-force push at most three times. Only after
+the push succeeds, atomically advance the local target to the replay and run
+post-integration checks. Before replaying, move the local target back from the
+session's rejected, unpushed promotion to the commit the remote already holds,
+preserving the withdrawn commit under a ref. Persist the fetched commit,
+original remote baseline, attempt count, and recovery phase before merging so
+interruption remains resumable.
 
 Fetch the shared remote target under the repository lock immediately before
 recording the integration baseline. Fast-forward local target state to a normal
-remote advancement before merging the session. Treat a fetched tip that has
-replaced or diverged from the locked baseline as rewritten history and stop
-without pushing. Hosting branch protection must prohibit force pushes and
+remote advancement before merging the session. When the local target holds
+only an unfinished session's unpushed integration, restore it to the fetched
+tip, preserving that commit under a ref and naming the session. Treat any other
+fetched tip that has replaced or diverged from the locked baseline as rewritten
+history and stop without pushing. Hosting branch protection must prohibit force pushes and
 deletion and require fast-forward-compatible shared-target updates.
 
 ## 6. `init`

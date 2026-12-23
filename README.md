@@ -258,9 +258,13 @@ It recognizes the session's earlier integration commits as its own, so they don'
 
 Two validation failures usually come from the environment, not the code:
 
+- **`Command process group N still had processes ... after the command exited; stopped them`.**
+  A command left a child running past a 10-second grace period. The note lists
+  what was left; it was stopped, and the command's own exit code decided the
+  result. Fix the command as below.
 - **`Command process group N still exists after exit`.** A validation command
-  left a child running, such as a dotnet build server or an orphaned `sleep`.
-  Pass `--disable-build-servers` to dotnet commands and make spawned helpers
+  left a child running, such as a dotnet build server or an orphaned `sleep`,
+  and it could not be stopped. Pass `--disable-build-servers` to dotnet commands and make spawned helpers
   stop their own children. To check a command, run
   `setsid -w sh -c 'echo "pgid $$"; exec <command>'`, then
   `pgrep -l -g <pgid>` lists what it left behind. Once the reported pid and
@@ -269,9 +273,13 @@ Two validation failures usually come from the environment, not the code:
   the fix and rerun `seshx validate`.
 - **Tests that refuse to run inside a Git checkout fail at random**, sometimes
   with no output. Concurrent Codex sessions' bwrap sandboxes briefly create
-  `/tmp/.git`. Confirm with a direct test run, then rerun `seshx validate`
-  unchanged, at most three attempts in all. Never touch the other session or
+  `/tmp/.git`. Confirm with a direct test run, then run
+  `seshx validate --retry "/tmp/.git is gone"`. Never touch the other session or
   `/tmp/.git`.
+- **`validate` or `resume` says validation already failed on this exact code.**
+  A failed check never runs again on the same code. Commit a change, or pass
+  `--retry "<what changed>"` if you fixed something outside the code
+  ([details](docs/commands.md#repeating-a-failed-validation)).
 
 ## Boundaries worth knowing
 

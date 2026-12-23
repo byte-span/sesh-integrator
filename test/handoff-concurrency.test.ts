@@ -329,7 +329,7 @@ describe.sequential("sesh-integrator repository workflow", () => {
     );
 
     await writeFile(recovery, "ready\n");
-    await runCliOk(fixture, worktree, ["resume"]);
+    await runCliOk(fixture, worktree, ["resume", "--retry", "service is back"]);
     [pending] = await sessions(fixture);
     expect(pending.status).toBe("succeeded");
     expect(pending.validationFailure).toBeUndefined();
