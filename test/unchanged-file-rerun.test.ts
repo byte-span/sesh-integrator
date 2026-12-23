@@ -28,10 +28,12 @@ afterEach(async () => {
  * A fake test runner. Each run appends its arguments to `runs.log`. The first
  * run fails `test/flaky.test.ts` (or prints `output` when given); a run given
  * file arguments passes when `rerun` is "pass" and fails again otherwise.
+ * "summary" passes like Vitest 4+ outside a terminal: no line per file, only
+ * the file count summary; "whole-suite" passes as if it ignored the files.
  */
 async function fakeRunner(
   root: string,
-  rerun: "pass" | "fail",
+  rerun: "pass" | "fail" | "summary" | "whole-suite",
   output = ` FAIL  test/flaky.test.ts > ops > lists actions\\nAssertionError: expected 1 to be 2`,
 ): Promise<string> {
   const script = join(root, "runner.mjs");
@@ -43,6 +45,14 @@ async function fakeRunner(
       `appendFileSync(${JSON.stringify(join(root, "runs.log"))}, JSON.stringify(files) + "\\n");`,
       `if (files.length && ${JSON.stringify(rerun)} === "pass") {`,
       `  for (const file of files) console.log(" ✓ " + file + " (1 test)");`,
+      `  process.exit(0);`,
+      `}`,
+      `if (files.length && ${JSON.stringify(rerun)} === "summary") {`,
+      `  console.log(" Test Files  " + files.length + " passed (" + files.length + ")\\n      Tests  3 passed (3)");`,
+      `  process.exit(0);`,
+      `}`,
+      `if (files.length && ${JSON.stringify(rerun)} === "whole-suite") {`,
+      `  console.log(" Test Files  412 passed (412)");`,
       `  process.exit(0);`,
       `}`,
       `console.error(${JSON.stringify(output.replaceAll("\\n", "\n"))});`,
@@ -100,6 +110,39 @@ describe("rerun of failing files the session did not change", () => {
     expect(output.join("")).toContain(
       "Flaky test passed on rerun (source validation): test/flaky.test.ts > ops > lists actions in test/flaky.test.ts; first error: AssertionError: expected 1 to be 2",
     );
+  });
+
+  it("passes integration validation on a rerun whose runner prints only its file count (Vitest 4+)", async () => {
+    const root = await temporary();
+    const output = quiet();
+    const script = await fakeRunner(root, "summary");
+    const result = await runValidation([[process.execPath, script]], root, {
+      phase: "integration",
+      changedPaths: ["src/app.ts"],
+    });
+    expect(await runs(root)).toEqual([[], ["test/flaky.test.ts"]]);
+    expect(result.reruns).toEqual([
+      expect.objectContaining({
+        phase: "integration",
+        file: "test/flaky.test.ts",
+      }),
+    ]);
+    expect(output.join("")).toContain(
+      "Flaky test passed on rerun (integration validation): test/flaky.test.ts > ops > lists actions",
+    );
+  });
+
+  it("does not count a passing rerun that ran other files than it was given", async () => {
+    const root = await temporary();
+    quiet();
+    const script = await fakeRunner(root, "whole-suite");
+    const error = await runValidation([[process.execPath, script]], root, {
+      changedPaths: ["src/app.ts"],
+    }).catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(ValidationFailure);
+    expect(
+      (error as ValidationFailure).record.unchangedFileRerun,
+    ).toMatchObject({ outcome: "unconfirmed" });
   });
 
   it("blocks with both runs' evidence when the files fail again", async () => {
