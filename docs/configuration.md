@@ -661,8 +661,11 @@ validation commands:
   repository's own test runner runs them (`npm` gets `--` first). It runs in
   the same validation turn, build queue slot and resources; never the full
   suite.
-- It counts as passed only when it exits 0, reports no failing test and names
-  every file it was given. Validation then passes, and each test is recorded
+- It counts as passed only when it exits 0, reports no failing test and shows
+  that it ran every file it was given: it names each one, or its summary says
+  exactly that many test files ran and passed (Vitest 4 and later name no
+  passing file outside a terminal, only `Test Files  N passed (N)`; Jest prints
+  `Test Suites: N passed, N total`). Validation then passes, and each test is recorded
   in the session's `validationReruns` (test, file, first error) and shown as a
   `Flaky test passed on rerun` line in the validation output, `seshx status`
   and the completion summary, so the flaky test stays visible for a fix.
