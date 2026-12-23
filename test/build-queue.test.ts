@@ -618,21 +618,42 @@ it.skipIf(process.platform === "win32")(
     await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
   },
 );
+// BYT-414: a child still exiting just after its command (a test worker, a
+// stopped server) gets a grace period; one left after it is named and stopped,
+// and the command's own exit code decides the result.
 it.skipIf(process.platform === "win32")(
-  "retains the slot and names the process a finished command left running",
+  "waits for a child still exiting after its command, within the grace period",
+  async () => {
+    const script =
+      "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},400)'],{stdio:'ignore'}).unref();";
+    const run = launch(
+      `import {runQueued,setLeftoverGrace} from ${JSON.stringify(queuedModule)};setLeftoverGrace(5000);const r=await runQueued(process.execPath,['-e',${JSON.stringify(script)}],${JSON.stringify(queueRoot())},'slow child');console.log('CODE='+r.code+' STOPPED='+r.stderr.includes('stopped them'));`,
+    );
+    const { code, output } = await run.done;
+    expect(code).toBe(0);
+    expect(output).toContain("CODE=0 STOPPED=false");
+    expect(await queueEntries()).toEqual([]);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "names and stops what a finished command left running past the grace period, and keeps its exit code",
   async () => {
     const script =
       "const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)','left-behind'],{stdio:'ignore'});console.log('LEFT='+c.pid);c.unref();";
     const run = launch(
-      `import {runQueued} from ${JSON.stringify(queuedModule)};await runQueued(process.execPath,['-e',${JSON.stringify(script)}],${JSON.stringify(queueRoot())},'leaves a child');`,
+      `import {runQueued,setLeftoverGrace} from ${JSON.stringify(queuedModule)};setLeftoverGrace(300);const r=await runQueued(process.execPath,['-e',${JSON.stringify(script)}],${JSON.stringify(queueRoot())},'leaves a child');console.log('CODE='+r.code+' EVIDENCE='+r.stderr.includes('left-behind'));`,
     );
-    const { output } = await run.done;
-    const left = /LEFT=(\d+)/.exec(output)![1]!;
-    process.kill(Number(left), "SIGKILL");
-    expect(output).toContain("queue slot retained. Still running: ");
-    expect(output).toMatch(new RegExp(`${left} \\(.*left-behind\\)`));
-    const [entry] = await queueEntries();
-    await queueCommand(["recover", entry!.id, "--confirmed-stopped"]);
+    const { code, output } = await run.done;
+    const left = Number(/LEFT=(\d+)/.exec(output)![1]!);
+    expect(code).toBe(0);
+    expect(output).toContain("CODE=0 EVIDENCE=true");
+    expect(output).toMatch(
+      new RegExp(
+        `still had processes 0\\.3s after the command exited; stopped them and released the queue slot\\. Still running: ${left} \\(.*left-behind\\)`,
+      ),
+    );
+    expect(() => process.kill(left, 0)).toThrow();
+    expect(await queueEntries()).toEqual([]);
   },
 );
 it("applies decreased capacity without interrupting admitted work", async () => {

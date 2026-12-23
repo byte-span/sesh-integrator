@@ -258,9 +258,13 @@ It recognizes the session's earlier integration commits as its own, so they don'
 
 Two validation failures usually come from the environment, not the code:
 
+- **`Command process group N still had processes ... after the command exited; stopped them`.**
+  A command left a child running past a 10-second grace period. The note lists
+  what was left; it was stopped, and the command's own exit code decided the
+  result. Fix the command as below.
 - **`Command process group N still exists after exit`.** A validation command
-  left a child running, such as a dotnet build server or an orphaned `sleep`.
-  Pass `--disable-build-servers` to dotnet commands and make spawned helpers
+  left a child running, such as a dotnet build server or an orphaned `sleep`,
+  and it could not be stopped. Pass `--disable-build-servers` to dotnet commands and make spawned helpers
   stop their own children. To check a command, run
   `setsid -w sh -c 'echo "pgid $$"; exec <command>'`, then
   `pgrep -l -g <pgid>` lists what it left behind. Once the reported pid and
