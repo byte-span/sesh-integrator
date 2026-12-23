@@ -1,4 +1,4 @@
-import { withChecks } from "./checks.js";
+import { checksWithoutTestCounts, withChecks } from "./checks.js";
 import { worktreePaths } from "./worktree-location.js";
 import { probeCapabilities, formatCapabilityReport } from "./capabilities.js";
 import {
@@ -319,6 +319,22 @@ async function repositoryChecks(config: Config, cwd: string): Promise<Check[]> {
               "no commands configured",
             ),
       );
+    if (validation) {
+      const uncounted = await checksWithoutTestCounts(
+        [validation, ...(validation.validationTiers ?? [])].flatMap((scope) => [
+          ...scope.sourceValidationCommands,
+          ...scope.integrationValidationCommands,
+        ]),
+        repository.path,
+      ).catch(() => []);
+      if (uncounted.length)
+        checks.push(
+          warn(
+            `Test counts (${repository.path})`,
+            `no way to report test counts for ${uncounted.join(", ")}; add a progress declaration to checks.json (docs/configuration.md, Test progress)`,
+          ),
+        );
+    }
     checks.push(
       (repository.validationTiers ?? []).length > 0
         ? pass(

@@ -82,9 +82,12 @@ export function recordValidationReruns(
 
 /**
  * Whether the rerun passed and actually ran the failing files: exit 0, no
- * failing test in its output, and every file named in the output (runners
- * print each file they run). A command that ignored the file arguments and
- * passed without running them does not count.
+ * failing test in its output, and either every file named in the output
+ * (most runners print each file they run) or a summary that exactly that many
+ * test files ran and passed. Vitest 4 and later print no line for a passing
+ * file when the output is not a terminal, only "Test Files  N passed (N)";
+ * Jest prints "Test Suites: N passed, N total". A command that ignored the file
+ * arguments and passed without running them does not count.
  */
 export function rerunPassed(
   result: CommandResult,
@@ -96,7 +99,24 @@ export function rerunPassed(
   ).replaceAll("\\", "/");
   if (failureSignature(result.stdout, result.stderr).failingTests?.length)
     return "failed";
-  return files.every((file) => output.includes(file))
+  if (files.every((file) => output.includes(file))) return "passed";
+  return passedFileCounts(output).includes(files.length)
     ? "passed"
     : "unconfirmed";
+}
+
+/** Test file counts from summaries where every file ran and passed. */
+const fileSummaryPatterns = [
+  // Vitest: " Test Files  2 passed (2)". Skipped or failed files add "| 1 skipped".
+  /^\s*Test Files\s+(\d+) passed \((\d+)\)\s*$/gm,
+  // Jest: "Test Suites: 2 passed, 2 total".
+  /^\s*Test Suites:\s+(\d+) passed, (\d+) total\s*$/gm,
+];
+
+function passedFileCounts(output: string): number[] {
+  return fileSummaryPatterns.flatMap((pattern) =>
+    [...output.matchAll(pattern)]
+      .filter((match) => match[1] === match[2])
+      .map((match) => Number(match[1])),
+  );
 }
