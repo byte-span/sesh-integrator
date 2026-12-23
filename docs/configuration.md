@@ -73,6 +73,11 @@ At least one must contain a check. Each name can appear once per phase.
 Groups run in order. Only nest names together when concurrent execution is safe.
 Existing preparation, queue and cache rules still apply.
 
+Optional `linux` lists check names that need POSIX APIs. On Windows hosts each
+runs as `wsl.exe --cd <tree> --exec <command>` in the default WSL2 distribution,
+which needs the tools and a checkout it can read. Other platforms run them
+unchanged. Each name must be a defined check.
+
 Optional `tiers` use the first entry whose paths cover every changed file.
 For example, `{"name":"tests","paths":["tests/**"],"source":["test"],"integration":["test"]}`
 inside the tiers array selects only tests. Empty lists can explicitly exempt

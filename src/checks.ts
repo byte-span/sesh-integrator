@@ -70,6 +70,22 @@ export async function withChecks(
       ) as Command,
     );
   }
+  const linux = data.linux === undefined ? [] : data.linux;
+  if (!Array.isArray(linux) || !linux.every((n) => typeof n === "string"))
+    invalid("linux must be an array of check names");
+  for (const name of linux)
+    if (!commands.has(name)) invalid("unknown linux check " + name);
+  // Windows hosts run these checks in the WSL2 guest; they use POSIX-only APIs.
+  if (process.platform === "win32" && linux.length) {
+    for (const name of linux)
+      commands.set(name, [
+        "wsl.exe",
+        "--cd",
+        cwd,
+        "--exec",
+        ...commands.get(name)!,
+      ]);
+  }
   function plan(value: unknown): ValidationStep[] {
     if (!Array.isArray(value)) invalid("source and integration must be arrays");
     const used = new Set<string>();
