@@ -85,6 +85,12 @@ import {
   runValidation,
   ValidationFailure,
 } from "./process.js";
+import {
+  assertValidationNotRepeated,
+  forgetFailedValidation,
+  rememberFailedValidation,
+  ValidationAlreadyFailed,
+} from "./repeat-validation.js";
 import { recordValidationReruns } from "./unchanged-file-rerun.js";
 import { failedIncludesText } from "./config-include.js";
 import {
@@ -941,6 +947,12 @@ export async function integrateCommand(
 
   // Keep the session editable if the validation contract needs repair.
   const sourceChecks = await withChecks(repository, source.worktreePath);
+  await assertIntegrationNotRepeated(
+    sourceChecks,
+    session,
+    source,
+    committedPaths,
+  );
   // Retries keep the originally persisted classification; check only what is recorded now.
   if (
     rolloutDisposition === "manual" &&
@@ -1152,6 +1164,8 @@ export async function integrateCommand(
       session.status = error.record.exhausted
         ? "validation_pending"
         : "needs_review";
+    } else if (integrationStarted && error instanceof ValidationAlreadyFailed) {
+      session.status = "validation_pending";
     } else if (
       (integrationStarted || session.recoveryPhase === "pull_request") &&
       session.status !== "promotion_pending"
@@ -1198,6 +1212,48 @@ export async function integrateCommand(
   writeCompletionSummary(session);
   if (failure) throw failure;
   return session;
+}
+
+/**
+ * Refuse an integration that would repeat a failed validation while the
+ * session is still editable. A source branch that contains the target merges
+ * to its own tree; any other merge is a different tree, checked once it exists.
+ */
+async function assertIntegrationNotRepeated(
+  repository: RepositoryConfig,
+  session: Session,
+  source: { worktreePath: string; head: string },
+  paths: string[],
+): Promise<void> {
+  if (!session.failedValidations?.length) return;
+  const target = await refCommit(
+    repository.path,
+    `refs/heads/${session.targetBranch ?? targetBranch(repository)}`,
+  );
+  if (
+    !target ||
+    (
+      await run("git", ["merge-base", "--is-ancestor", target, source.head], {
+        cwd: source.worktreePath,
+      })
+    ).code !== 0
+  )
+    return;
+  const tree = await git(
+    ["rev-parse", `${source.head}^{tree}`],
+    source.worktreePath,
+  );
+  const steps = selectValidation(
+    repository,
+    paths,
+    sourceValidatedLocally(session),
+  ).integrationCommands;
+  assertValidationNotRepeated(
+    session,
+    tree,
+    steps,
+    await validationCacheFor(repository, session, tree, steps),
+  );
 }
 
 /** Lifecycle steps an integration batch leader reuses for its members. */
@@ -1406,6 +1462,12 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
         tree,
         validation.sourceCommands,
       );
+      assertValidationNotRepeated(
+        session,
+        tree,
+        validation.sourceCommands,
+        cachedFingerprints,
+      );
       const successfulCommands: Command[] = [];
       let validationResult;
       try {
@@ -1423,8 +1485,10 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
           }),
         );
       } catch (error) {
-        if (error instanceof ValidationFailure)
+        if (error instanceof ValidationFailure) {
           session.validationFailure = error.record;
+          rememberFailedValidation(session, tree, error.record);
+        }
         session.latestError = errorMessage(error);
         await writeSession(session);
         await safelyRecordIncident(session, error);
@@ -1457,6 +1521,7 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
       session.sourceValidatedAt = new Date().toISOString();
       session.sourceValidatedCommit = source.head;
       session.sourceValidatedTree = tree;
+      forgetFailedValidation(session, tree);
       delete session.validationFailure;
       await writeSession(session);
       process.stdout.write(`Validated ${session.id} at ${source.head}\n`);
@@ -1759,6 +1824,8 @@ export async function resumeCommand(
       session.status = error.record.exhausted
         ? "validation_pending"
         : "needs_review";
+    } else if (error instanceof ValidationAlreadyFailed) {
+      session.status = "validation_pending";
     } else if (session.status !== "promotion_pending") {
       session.status = "needs_review";
     }
@@ -1793,6 +1860,8 @@ async function safelyRecordIncident(
   session: Session,
   error: unknown,
 ): Promise<void> {
+  // The failure it repeats already has its incident.
+  if (error instanceof ValidationAlreadyFailed) return;
   try {
     const incident = await recordIncident(session, errorMessage(error));
     writeIncidentSummary(incident);
@@ -2169,6 +2238,12 @@ async function validateCommitAndFinish(
               tree,
               integrationSteps,
             );
+      assertValidationNotRepeated(
+        session,
+        tree,
+        integrationSteps,
+        new Set([...cachedFingerprints, ...sourceReuse.reused]),
+      );
       const successfulCommands: Command[] = [];
       let result;
       try {
@@ -2193,7 +2268,8 @@ async function validateCommitAndFinish(
         );
         await recordValidationRecovery(repository, session, worktree, "passed");
       } catch (error) {
-        if (error instanceof ValidationFailure)
+        if (error instanceof ValidationFailure) {
+          rememberFailedValidation(session, tree, error.record);
           await recordValidationRecovery(
             repository,
             session,
@@ -2201,6 +2277,7 @@ async function validateCommitAndFinish(
             "failed",
             error.record,
           );
+        }
         throw error;
       }
       await assertNoUnstagedChanges(session, worktree);
@@ -2219,6 +2296,7 @@ async function validateCommitAndFinish(
       );
       recordSourceReuseResult(sourceReuse, result.sourceReused ?? []);
       recordValidationReruns(session, result.reruns);
+      forgetFailedValidation(session, tree);
       delete session.validationFailure;
     },
   );
@@ -3086,16 +3164,30 @@ async function validateRemoteRecoveryAndContinue(
   // the repository's full integration validation without session-tier caches.
   await runSetupWithRetry(repository, worktree);
   const sessionPaths = await sessionChangedPaths(session, worktree);
-  const result = await runValidation(
+  const tree = await git(["write-tree"], worktree);
+  assertValidationNotRepeated(
+    session,
+    tree,
     repository.integrationValidationCommands,
-    worktree,
-    {
-      sessionId: session.id,
-      resourceWaitSeconds: (await readConfig()).lockWaitSeconds,
-      phase: "integration",
-      ...(sessionPaths ? { changedPaths: sessionPaths } : {}),
-    },
   );
+  let result;
+  try {
+    result = await runValidation(
+      repository.integrationValidationCommands,
+      worktree,
+      {
+        sessionId: session.id,
+        resourceWaitSeconds: (await readConfig()).lockWaitSeconds,
+        phase: "integration",
+        ...(sessionPaths ? { changedPaths: sessionPaths } : {}),
+      },
+    );
+  } catch (error) {
+    if (error instanceof ValidationFailure)
+      rememberFailedValidation(session, tree, error.record);
+    throw error;
+  }
+  forgetFailedValidation(session, tree);
   recordValidationReruns(session, result.reruns);
   delete session.validationFailure;
   await assertNoUnstagedChanges(session, worktree);

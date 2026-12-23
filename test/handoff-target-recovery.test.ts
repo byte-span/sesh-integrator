@@ -206,8 +206,15 @@ describe.sequential("sesh-integrator repository workflow", () => {
             "without the preserved local recovery worktree",
           );
         }
+        // The validation gate is outside the code, so repeating it needs --retry.
         if (mode !== "correction")
-          await runCliOk(fixture, worktree, ["resume"]);
+          await runCliOk(
+            fixture,
+            worktree,
+            mode === "validation"
+              ? ["resume", "--retry", "the gate opened"]
+              : ["resume"],
+          );
       } else expect(resumed.code, resumed.stderr).toBe(0);
       session = (await sessions(fixture))[0]!;
       expect(session.status).toBe("succeeded");

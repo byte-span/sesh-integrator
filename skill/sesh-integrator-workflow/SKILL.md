@@ -309,11 +309,12 @@ Before saying the task is complete:
    the exact committed diff; do not manually substitute a cheaper tier.
 6. If validation fails, inspect the complete failure evidence before stopping.
    An exit code is evidence, not a verdict about whether the failure is
-   deterministic. When retrying is plausibly safe, rerun the unchanged
-   `seshx validate` command, for at most three total attempts. Do not
-   edit code merely to make a retry pass. Stop after repeated failure or when
-   the evidence identifies a code defect, and never integrate without
-   successful validation. If validation succeeds while warning that a
+   deterministic. Never rerun it on unchanged code: the CLI refuses it with
+   "Validation already failed on this exact code". Fix the cause and commit, or
+   stop and report. Pass `--retry "<what changed>"` only when the user asked
+   for a retry or something outside the code that caused the failure was fixed,
+   and name it. Do not edit code merely to make a retry pass, and never
+   integrate without successful validation. If validation succeeds while warning that a
    baseline-inaccessible tracked path is preserved and excluded, continue to
    `integrate`; do not independently reject that path or inspect the integration
    worktree before the CLI does.
@@ -341,7 +342,8 @@ Before saying the task is complete:
    verify that its exact staged merge tree is unchanged before retrying.
    Every integration validation failure is recorded as `validation_pending`;
    it is resumable by the same command after evidence review and does not
-   require reclassifying it as `needs_review`.
+   require reclassifying it as `needs_review`. Resuming the same failed tree
+   needs `--retry`, as in step 6.
    Resume treats the durable recovery bundle as authoritative and reconstructs
    a fresh, hash-verified recovery worktree. Do not move, edit, or delete files
    under `~/.sesh-integrator/recovery-bundles/` or refs under
@@ -363,10 +365,11 @@ resume`. Do not fetch, merge, push, reset, or retry manually; the CLI owns
     the exact fetched commit, full revalidation, and bounded non-force retries.
 12. For any other integration failure, inspect the CLI's complete preserved
     evidence and incident diagnosis. Treat classifications as evidence, not a
-    verdict. If retrying the unchanged result is safe, run `seshx
-resume` in the same session for at most three total attempts. Report a
-    blocker only after those attempts fail or the evidence identifies a code
-    defect, ambiguity, or required external change. Do not start a replacement
+    verdict. A failed validation is resumed only as step 6 allows. For a
+    failure outside validation, when retrying is safe, run `seshx resume` in
+    the same session for at most three total attempts. Report a blocker after
+    those attempts fail or when the evidence identifies a code defect,
+    ambiguity, or required external change. Do not start a replacement
     session merely to retry integration, and never edit workflow instructions
     or tool code from the failed session itself.
 13. Classify external-state rollout for every integration. `none` means no

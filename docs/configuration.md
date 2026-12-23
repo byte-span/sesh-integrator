@@ -606,7 +606,9 @@ concurrent. Commands default to an unclassified, resumable failure after one
 attempt. A non-zero exit is evidence, not a deterministic verdict. A command
 declared transient uses bounded exponential backoff; omitted retry values
 default to three attempts, 250 ms initial backoff, and a 2 s cap. Legacy
-`deterministic` declarations are accepted but treated as unclassified.
+`deterministic` declarations are accepted but treated as unclassified. Once a
+command has failed (a transient one after its last attempt), it
+[does not run again on the same code](commands.md#repeating-a-failed-validation).
 
 A failed command's record keeps a bounded, redacted tail of its stdout and
 stderr, the path of a full redacted log under `<runtime>/logs/validation/`, the

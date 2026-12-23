@@ -264,9 +264,16 @@ Failures default to unclassified and run once. A non-zero exit is preserved as
 evidence, never promoted to a deterministic verdict. Explicitly transient
 failures retry with bounded exponential backoff (three attempts by default).
 Every integration validation failure preserves the exact merge and command
-metadata in `validation_pending`; `resume` reacquires resources and reruns the
-unchanged validation after the agent assesses the evidence. Legacy
-`deterministic` declarations remain readable but are treated as unclassified.
+metadata in `validation_pending`. Legacy `deterministic` declarations remain
+readable but are treated as unclassified.
+
+A command that failed on an exact tree never runs again on that tree in the
+same session (`session.failedValidations`): `validate`, `integrate`, `resume`
+and `adopt` refuse with `validation_already_failed`, keep the session's state
+and record no new incident. A new commit or a moved target makes another tree.
+`--retry "<what changed>"` overrides the refusal for one invocation and is
+recorded. A command that never reached a verdict (it could not start, timed out
+waiting for a resource, or was killed) is not remembered.
 
 `defaultTargetBranch` is an optional global policy. Target resolution uses an
 explicit repository `targetBranch` first, then `defaultTargetBranch`, then the
