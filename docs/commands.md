@@ -1473,6 +1473,18 @@ own failure reason in one line (`investigationError`). The failure summary
 prints the same facts under the cause and fix. The failed session never edits
 its own policy.
 
+A test runner may name a file relative to its workspace package
+(`tests/a.test.ts` for `apps/hub/tests/a.test.ts`), so a failing file is matched
+by the end of its path against the repository's files. The
+`Failing files changed by this session:` line then reads:
+
+- The changed files, then any `; not changed: ...` and `; could not tell: ...`.
+- `none (... unchanged by this session)` only when no failing file can be one
+  the session changed.
+- `could not tell (... may be changed by this session)` when a name fits a
+  changed file but could also be another file (`failingFiles.unknown`). Treat
+  this as unknown, not as a failure outside the session.
+
 ### `reconcile`
 
 `seshx reconcile` audits registered repositories for historical session

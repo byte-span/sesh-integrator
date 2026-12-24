@@ -2,7 +2,7 @@ import { AgentAnswerError, runAgent } from "./agent.js";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { changedPaths } from "./git.js";
+import { changedPaths, repositoryFiles } from "./git.js";
 import {
   ensureRuntime,
   readConfig,
@@ -12,10 +12,10 @@ import {
 import type { Incident, Session, ValidationFailureRecord } from "./types.js";
 import {
   failureFiles,
+  fileChange,
   listSome,
   locationFile,
   otherValidations,
-  samePath,
   validationFailureEvidence,
 } from "./validation-output.js";
 
@@ -137,25 +137,26 @@ async function sessionFailingFiles(
   const files = failureFiles(failure);
   if (files.length === 0) return undefined;
   let changed: string[];
+  let existing: string[] | undefined;
   try {
     // Source validation runs on the worktree's HEAD, later phases on the
     // ready commit.
     const inWorktree = await isDirectory(session.worktreePath);
     const to = session.readyCommit ?? (inWorktree ? "HEAD" : undefined);
     if (!to) return undefined;
-    changed = await changedPaths(
-      inWorktree ? session.worktreePath : session.repositoryPath,
-      session.startCommit,
-      to,
-    );
+    const cwd = inWorktree ? session.worktreePath : session.repositoryPath;
+    changed = await changedPaths(cwd, session.startCommit, to);
+    existing = await repositoryFiles(cwd, to);
   } catch {
     return undefined;
   }
-  const isChanged = (file: string) =>
-    changed.some((path) => samePath(file, path));
+  const having = (change: ReturnType<typeof fileChange>) =>
+    files.filter((file) => fileChange(file, changed, existing) === change);
+  const unknown = having("unknown");
   return {
-    changedBySession: files.filter(isChanged),
-    notChangedBySession: files.filter((file) => !isChanged(file)),
+    changedBySession: having("changed"),
+    notChangedBySession: having("unchanged"),
+    ...(unknown.length ? { unknown } : {}),
   };
 }
 
@@ -178,11 +179,21 @@ function sentence(text: string): string {
   return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-/** Whether a failure points at files this session changed, in words. */
+/**
+ * Whether a failure points at files this session changed, in words. Readers
+ * take "none (...)" as proof that the failure is outside the session, so it is
+ * said only when every file is known to be unchanged.
+ */
 function describeFailingFiles(files: FailingFiles): string {
-  return files.changedBySession.length
-    ? `${listSome(files.changedBySession, 3, ", ")}${files.notChangedBySession.length ? `; not changed: ${listSome(files.notChangedBySession, 3, ", ")}` : ""}`
-    : `none (${listSome(files.notChangedBySession, 3, ", ")} unchanged by this session)`;
+  const unknown = files.unknown ?? [];
+  const unchanged = files.notChangedBySession.length
+    ? `; not changed: ${listSome(files.notChangedBySession, 3, ", ")}`
+    : "";
+  if (files.changedBySession.length)
+    return `${listSome(files.changedBySession, 3, ", ")}${unchanged}${unknown.length ? `; could not tell: ${listSome(unknown, 3, ", ")}` : ""}`;
+  if (unknown.length)
+    return `could not tell (${listSome(unknown, 3, ", ")} may be changed by this session${unchanged})`;
+  return `none (${listSome(files.notChangedBySession, 3, ", ")} unchanged by this session)`;
 }
 
 /**
@@ -226,7 +237,11 @@ function fallbackDiagnosis(
     fix.push(
       `Fix the failure in files this session changed (${listSome(inChanged.length ? inChanged : failingFiles.changedBySession, 3, ", ")}), then validate again.`,
     );
-  } else if (failingFiles?.notChangedBySession.length)
+  } else if (failingFiles?.unknown?.length)
+    fix.push(
+      `Check which files the failure names (${listSome(failingFiles.unknown, 3, ", ")}): each fits a file this session changed, but could be another. Fix the failure where this session changed them, then validate again.`,
+    );
+  else if (failingFiles?.notChangedBySession.length)
     fix.push(
       `This session did not change the failing files (${listSome(locations.length ? locations : failingFiles.notChangedBySession, 3, ", ")}); check whether they also fail on the target branch, or depend on this session's changes, before editing them.`,
     );

@@ -440,6 +440,23 @@ export async function hasMergeInProgress(cwd: string): Promise<boolean> {
   return result.code === 0;
 }
 
+/**
+ * Every file in `commit`, or tracked in the worktree at `cwd` without one.
+ * Undefined when Git cannot list them.
+ */
+export async function repositoryFiles(
+  cwd: string,
+  commit?: string,
+): Promise<string[] | undefined> {
+  const args = commit
+    ? ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]
+    : ["ls-files", "-z"];
+  const result = await run("git", args, { cwd });
+  return result.code === 0
+    ? result.stdout.split("\0").filter(Boolean)
+    : undefined;
+}
+
 export async function changedPaths(
   cwd: string,
   from: string,

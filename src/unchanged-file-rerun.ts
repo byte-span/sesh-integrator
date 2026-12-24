@@ -16,7 +16,7 @@ import type {
 import {
   failureFiles,
   failureSignature,
-  samePath,
+  fileChange,
   testNameFile,
 } from "./validation-output.js";
 
@@ -27,7 +27,8 @@ export type UnchangedFileRerunPlan =
 /**
  * Plan the rerun from the first run's evidence. Every failing test must name
  * its file, and no file the failure names (test files and failure locations)
- * may be one the session changed. Anything else blocks as before.
+ * may be one the session changed or possibly changed. Anything else blocks as
+ * before.
  */
 export function planUnchangedFileRerun(
   command: Command,
@@ -36,6 +37,7 @@ export function planUnchangedFileRerun(
     "exitCode" | "failingTests" | "failureLocations"
   >,
   changedPaths: string[],
+  repositoryFiles?: string[],
 ): UnchangedFileRerunPlan {
   if (failure.exitCode === undefined)
     return { rerun: false, reason: "the command did not run to an exit code" };
@@ -49,13 +51,22 @@ export function planUnchangedFileRerun(
       return { rerun: false, reason: `"${test}" does not name its test file` };
     if (!files.includes(file)) files.push(file);
   }
-  const changed = failureFiles(failure).filter((file) =>
-    changedPaths.some((path) => samePath(file, path)),
-  );
+  const named = failureFiles(failure);
+  const having = (change: ReturnType<typeof fileChange>) =>
+    named.filter(
+      (file) => fileChange(file, changedPaths, repositoryFiles) === change,
+    );
+  const changed = having("changed");
   if (changed.length)
     return {
       rerun: false,
       reason: `this session changed ${changed.join(", ")}`,
+    };
+  const unknown = having("unknown");
+  if (unknown.length)
+    return {
+      rerun: false,
+      reason: `could not tell whether this session changed ${unknown.join(", ")}`,
     };
   return { rerun: true, files, command: rerunCommand(command, files) };
 }

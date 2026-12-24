@@ -598,8 +598,14 @@ export interface Incident {
    * Files the failure names (failing test files and failure locations),
    * split by whether this session's commits changed them. Absent when the
    * failure names no file or the session's changes could not be read.
+   * `unknown`: files whose reported name fits a changed file but could be
+   * another one; present only when there are any.
    */
-  failingFiles?: { changedBySession: string[]; notChangedBySession: string[] };
+  failingFiles?: {
+    changedBySession: string[];
+    notChangedBySession: string[];
+    unknown?: string[];
+  };
   error: string;
   evidence: {
     readyCommit?: string;

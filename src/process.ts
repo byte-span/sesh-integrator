@@ -15,6 +15,7 @@ import { ExecutionOperationError, spawnFailure } from "./execution-error.js";
 import { withCleanup, LockCleanupError } from "./file-lock.js";
 import { spawn } from "node:child_process";
 import { spawnTarget } from "./executable.js";
+import { repositoryFiles } from "./git.js";
 import { createHash } from "node:crypto";
 import { recordSubprocess } from "./performance.js";
 import {
@@ -482,7 +483,12 @@ async function runValidationCommand(
   ): Promise<
     "passed" | ValidationFailureRecord["unchangedFileRerun"] | undefined
   > {
-    const plan = planUnchangedFileRerun(command, evidence, changedPaths);
+    const plan = planUnchangedFileRerun(
+      command,
+      evidence,
+      changedPaths,
+      await repositoryFiles(cwd),
+    );
     if (!plan.rerun) {
       process.stderr.write(`Failing test files not rerun: ${plan.reason}.\n`);
       return undefined;

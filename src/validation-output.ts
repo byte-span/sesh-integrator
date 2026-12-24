@@ -211,11 +211,44 @@ export function failureLocations(
   ].slice(0, maxFailureLocations);
 }
 
-/** Whether `file`, relative or absolute, is the repository path `path`. */
-export function samePath(file: string, path: string): boolean {
-  const fold = (value: string) =>
-    process.platform === "win32" ? value.toLowerCase() : value;
-  return fold(file) === fold(path) || fold(file).endsWith(`/${fold(path)}`);
+/**
+ * Whether the session changed `file`, as a test runner reported it: absolute,
+ * relative to the repository, or relative to a workspace package
+ * ("tests/a.test.ts" for "apps/hub/tests/a.test.ts"). `repositoryFiles` lists
+ * every file in the validated tree. "unknown" when the name fits a changed
+ * file but could be another file too, or when that list is unavailable.
+ */
+export function fileChange(
+  file: string,
+  changedPaths: string[],
+  repositoryFiles?: string[],
+): "changed" | "unchanged" | "unknown" {
+  const slashed = file.replaceAll("\\", "/");
+  const ignoreCase =
+    process.platform === "win32" || /^[A-Za-z]:\//.test(slashed);
+  const fold = (value: string) => (ignoreCase ? value.toLowerCase() : value);
+  const name = fold(slashed).replace(/^(?:\.\.?\/)+/, "");
+  const changed = new Set(changedPaths.map(fold));
+  if (changed.has(name)) return "changed";
+
+  const endingWithName = (paths: Iterable<string>) =>
+    [...paths].filter((path) => path === name || path.endsWith(`/${name}`));
+  const existing = (repositoryFiles ?? []).map(fold);
+  let candidates = endingWithName(existing);
+  // A file the session deleted is not in the tree, but can still be named.
+  if (candidates.length === 0) candidates = endingWithName(changed);
+  if (candidates.some((path) => changed.has(path)))
+    return repositoryFiles && candidates.length === 1 ? "changed" : "unknown";
+  if (candidates.length > 0) return "unchanged";
+
+  // An absolute path contains its repository path. The longest one is the
+  // file: "/repo/apps/hub/tests/a.ts" also ends with a root "tests/a.ts".
+  const contained = [...existing, ...changed]
+    .filter((path) => name.endsWith(`/${path}`))
+    .sort((left, right) => right.length - left.length)[0];
+  return contained !== undefined && changed.has(contained)
+    ? "changed"
+    : "unchanged";
 }
 
 /** The test file a failing test name starts with, if it names one. */
