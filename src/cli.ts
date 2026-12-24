@@ -27,6 +27,10 @@ import {
 } from "./handoff.js";
 import { queueCommand } from "./build-queue.js";
 import { catchUpCommand, parseCatchUpOptions } from "./catch-up.js";
+import {
+  parseRestoreTargetOptions,
+  restoreTargetCommand,
+} from "./restore-target.js";
 import { adoptCommand, parseAdoptOptions } from "./adopt.js";
 import { readFile } from "node:fs/promises";
 import { statusCommand } from "./status.js";
@@ -69,7 +73,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       command === "adopt" ||
       command === "integrate" ||
       command === "resume" ||
-      command === "catch-up") &&
+      command === "catch-up" ||
+      command === "restore-target") &&
       rawArgs.includes("--json"));
   // `--progress-json` streams progress events as JSON lines on stdout while
   // validate, integrate or resume runs; human output goes to stderr.
@@ -159,6 +164,7 @@ async function dispatch(
         "abandon",
         "restore",
         "catch-up",
+        "restore-target",
       ].includes(command ?? "") ||
       (command === "tasks" && args[0] !== "list") ||
       (command === "reconcile" && args.includes("--apply"))
@@ -414,6 +420,14 @@ async function dispatch(
         if (args.length !== 1 || !args[0])
           throw new Error("Usage: seshx incident <ticket-id>");
         await incidentCommand(args[0]);
+        break;
+      }
+      case "restore-target": {
+        const restored = await restoreTargetCommand(
+          parseRestoreTargetOptions(args),
+          json,
+        );
+        if (json) document = restored;
         break;
       }
       case "reconcile": {
@@ -809,6 +823,7 @@ Usage:
   seshx restore --session <session-id>
   seshx incident <ticket-id>
   seshx reconcile [repo-path] [--apply]
+  seshx restore-target [--policy-file <path>] [--json]
   seshx draft-checks
   seshx audit-legacy
   seshx cleanup-guidance [--apply]

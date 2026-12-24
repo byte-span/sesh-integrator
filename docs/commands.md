@@ -508,7 +508,7 @@ seshx begin --create-worktree --sync-target --json \
 | `up-to-date`       | Local target already equals the remote.                                          | continues |
 | `local-ahead`      | Local target already contains the remote commit; it is left unchanged.           | continues |
 | `no-remote-branch` | The remote has no such branch, or the remote is not configured (`remote: null`). | continues |
-| `target_diverged`  | Local and remote targets have diverged.                                          | fails     |
+| `target_diverged`  | Local and remote targets have diverged; see [`restore-target`](#restore-target). | fails     |
 | `target_dirty`     | The checked-out target worktree has changes or an unfinished operation.          | fails     |
 | `fetch_failed`     | The remote could not be inspected or fetched.                                    | fails     |
 
@@ -1013,7 +1013,9 @@ evidence recorded when it was abandoned and any earlier restores.
 
 `begin --json`, `status --session <id> --json`, `adopt --json`,
 `integrate --json`, `resume --json`, `catch-up --json` (its own
-[catch-up document](#catch-up)) and `policy check` print exactly one JSON
+[catch-up document](#catch-up)), `restore-target --json` (its own
+[restore-target document](#restore-target), also on refusal) and
+`policy check` print exactly one JSON
 document on stdout. A failed `integrate --session <id> --json` or
 `resume --session <id> --json` prints the status document with an added
 `error` object (`code`, `message`); without `--session` it prints the error
@@ -1496,6 +1498,79 @@ are refused. Checked-out targets use the same clean-worktree synchronization as
 normal promotion. It never merges, resets, deletes, fetches, or pushes.
 
 If a process dies, a same-host dead-PID lock is removed automatically only when the integration worktree is verifiably clean and has no merge in progress. Otherwise the lock and worktree are preserved with manual recovery guidance. A missing owner record or remote-host owner is treated conservatively.
+
+### `restore-target`
+
+Puts a diverged local target branch back on its remote tip, only when nothing
+would be lost. Run it from the repository; `--policy-file` picks the target
+and remote the same way `begin --sync-target` does.
+
+```bash
+seshx restore-target --json [--policy-file delivery-policy.json]
+```
+
+It refuses, changing nothing, when:
+
+| Code               | Why                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `lock_held`        | A session (or any process) holds the repository lock; retry after it finishes.       |
+| `commits_not_kept` | A local-only commit is not on the remote, a session branch or a recovery ref.        |
+| `target_dirty`     | The worktree that has the target checked out has changes or an unfinished operation. |
+| `fetch_failed`     | The remote is not configured or could not be fetched.                                |
+| `target_missing`   | The local target does not exist (`begin --sync-target` creates it).                  |
+
+A local-only commit counts as kept when it is on the remote by patch ID
+(`remote`), reachable from a recorded session's branch (`session-branch`) or a
+`refs/codex-handoff/` or `refs/sesh-integrator/` ref (`recovery-ref`), or is a
+two-parent merge of kept commits whose tree is exactly their clean merge
+(`merge-of-kept`), such as an unpushed "Replay … on remote" merge.
+
+Otherwise it writes `backup/<branch>-<short-sha>` at the old tip, then moves the
+branch with `update-ref <ref> <remote-tip> <old-tip>`. A clean worktree that
+has the target checked out is detached first and checked back out at the new
+tip. It never resets, forces or deletes. A target already equal to, behind or
+ahead of the remote is left alone (`up-to-date`, `not-diverged`).
+
+Document, `sesh-integrator/restore-target@1` (on refusal, `outcome` is
+`refused`, `after` equals `before`, and `error` has `code` and `message`):
+
+```json
+{
+  "schema": "sesh-integrator/restore-target@1",
+  "outcome": "restored",
+  "repositoryPath": "/path/to/repo",
+  "branch": "dev",
+  "remote": "origin",
+  "before": "<old local sha>",
+  "after": "<remote tip sha>",
+  "backupRef": "refs/heads/backup/dev-<short-sha>",
+  "checkout": "/path/to/checkout-or-null",
+  "localOnly": [
+    {
+      "commit": "<sha>",
+      "subject": "Replay session_… on remote dev",
+      "keptBy": "merge-of-kept",
+      "ref": null,
+      "session": null
+    }
+  ],
+  "affectedSessions": [
+    {
+      "id": "session_…",
+      "ticket": "BYT-391",
+      "summary": "BYT-391: …",
+      "status": "validation_pending",
+      "promotedCommit": "<sha>",
+      "integratedCommit": null
+    }
+  ],
+  "message": "Restored dev from … to origin/dev at …"
+}
+```
+
+`affectedSessions` lists the sessions whose recorded promoted or integrated
+commit was on the old target and is not on the restored one: deliver those
+tickets again.
 
 ### `doctor`
 
