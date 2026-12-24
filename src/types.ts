@@ -85,6 +85,19 @@ export interface RepositoryConfig {
   postIntegrationCommands: Command[];
   conflictInstructions: string;
   validationCache?: "off" | "session" | "repository";
+  /**
+   * BYT-444: when failing test files the session did not change fail their
+   * rerun too, run them on a clean checkout of the target tip to tell
+   * "already failing on the target" from "fails only with this change".
+   * On when omitted.
+   */
+  targetCheck?: boolean;
+  /**
+   * BYT-444: how many more times source validation runs the test files the
+   * session changed, after the command that ran them passed, to catch flaky
+   * tests before handoff. 2 when omitted; 0 turns it off.
+   */
+  changedTestRepeats?: number;
   /** Overrides the global integrationBatching defaults for this repository. */
   integrationBatching?: IntegrationBatchingConfig;
 }
@@ -718,7 +731,63 @@ export interface ValidationFailureRecord {
     failingTests?: string[];
     firstErrorLine?: string;
     logPath?: string;
+    /** BYT-444: the same files on a clean checkout of the target tip. */
+    targetCheck?: TargetCheck;
   };
+  /**
+   * BYT-444: a test file the session changed passed in the command's run and
+   * then failed when it ran again on its own: likely flaky.
+   */
+  changedTestRepeat?: {
+    command: Command;
+    files: string[];
+    /** Which extra run failed (1-based) and how many were planned. */
+    run: number;
+    runs: number;
+    exitCode: number;
+    failingTests?: string[];
+    firstErrorLine?: string;
+    logPath?: string;
+  };
+}
+
+/**
+ * BYT-444: the failing files a session did not change, run on a clean
+ * checkout of the target tip after their rerun failed in the session.
+ *
+ * - `failing-on-target`: they fail there too: already broken (or flaky) on
+ *   the target, not caused by this session.
+ * - `passing-on-target`: they pass there. With `targetMoved`, the target has
+ *   commits the session lacks, which likely carry a fix (`seshx catch-up`);
+ *   without, they fail only with this session's change.
+ * - `unconfirmed`: exit 0 without showing that every file ran.
+ * - `not-run`: the check could not run (`reason` says why); the failure
+ *   blocks as before.
+ */
+/** Runs `command` (limited to `files`) on a clean checkout of the target tip. */
+export type TargetCheckRunner = (
+  command: Command,
+  files: string[],
+) => Promise<TargetCheck>;
+
+export interface TargetCheck {
+  outcome:
+    "failing-on-target" | "passing-on-target" | "unconfirmed" | "not-run";
+  targetBranch: string;
+  /** The target commit checked; null when none could be read. */
+  targetCommit: string | null;
+  /** The session's base commit. */
+  baseCommit: string;
+  /** Whether the target tip has commits the session's base lacks. */
+  targetMoved: boolean;
+  command: Command;
+  files: string[];
+  exitCode?: number;
+  failingTests?: string[];
+  firstErrorLine?: string;
+  logPath?: string;
+  reason?: string;
+  checkedAt: string;
 }
 
 /**

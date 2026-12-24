@@ -577,6 +577,12 @@ function validateConfig(config: Config): void {
         repository.validationCache !== "off" &&
         repository.validationCache !== "session" &&
         repository.validationCache !== "repository") ||
+      (repository.targetCheck !== undefined &&
+        typeof repository.targetCheck !== "boolean") ||
+      (repository.changedTestRepeats !== undefined &&
+        (!Number.isInteger(repository.changedTestRepeats) ||
+          repository.changedTestRepeats < 0 ||
+          repository.changedTestRepeats > 10)) ||
       (repository.validationTiers !== undefined &&
         (!Array.isArray(repository.validationTiers) ||
           repository.validationTiers.some(
