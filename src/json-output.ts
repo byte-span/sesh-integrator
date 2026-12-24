@@ -1,7 +1,7 @@
 import { CodedError } from "./delivery-policy.js";
 import { readSession } from "./runtime.js";
 import type { TargetSync } from "./sync-target.js";
-import type { Session } from "./types.js";
+import type { Session, ValidationFailureRecord } from "./types.js";
 import { sessionBase } from "./session-base.js";
 
 /**
@@ -58,6 +58,18 @@ export function sessionStatusDocument(
       pendingTargetCatchUp: session.pendingTargetCatchUp
         ? { ...session.pendingTargetCatchUp }
         : null,
+      // BYT-444: the last validation failure's evidence, and flaky tests that
+      // passed on rerun, for automation that acts on them.
+      validationFailure: session.validationFailure
+        ? validationFailureSummary(session.validationFailure)
+        : null,
+      validationReruns: (session.validationReruns ?? []).map((rerun) => ({
+        phase: rerun.phase,
+        test: rerun.test,
+        file: rerun.file,
+        firstError: rerun.firstError ?? null,
+        passedAt: rerun.passedAt,
+      })),
       rolloutDisposition: session.rolloutDisposition ?? null,
       rolloutFollowUps: [...(session.rolloutFollowUps ?? [])],
       integrationBatch: session.integrationBatch
@@ -99,6 +111,55 @@ export function sessionStatusDocument(
       ? ["seshx", "resume", "--session", session.id]
       : null,
     ...(sync ? { sync } : {}),
+  };
+}
+
+function validationFailureSummary(
+  failure: ValidationFailureRecord,
+): Record<string, unknown> {
+  const rerun = failure.unchangedFileRerun;
+  const check = rerun?.targetCheck;
+  const repeat = failure.changedTestRepeat;
+  return {
+    phase: failure.phase,
+    command: [...failure.command],
+    failedAt: failure.failedAt,
+    failingTests: [...(failure.failingTests ?? [])],
+    firstErrorLine: failure.firstErrorLine ?? null,
+    logPath: failure.logPath ?? null,
+    unchangedFileRerun: rerun
+      ? {
+          files: [...rerun.files],
+          outcome: rerun.outcome,
+          failingTests: [...(rerun.failingTests ?? [])],
+          firstErrorLine: rerun.firstErrorLine ?? null,
+          targetCheck: check
+            ? {
+                outcome: check.outcome,
+                targetBranch: check.targetBranch,
+                targetCommit: check.targetCommit,
+                baseCommit: check.baseCommit,
+                targetMoved: check.targetMoved,
+                files: [...check.files],
+                failingTests: [...(check.failingTests ?? [])],
+                firstErrorLine: check.firstErrorLine ?? null,
+                logPath: check.logPath ?? null,
+                reason: check.reason ?? null,
+                checkedAt: check.checkedAt,
+              }
+            : null,
+        }
+      : null,
+    changedTestRepeat: repeat
+      ? {
+          files: [...repeat.files],
+          run: repeat.run,
+          runs: repeat.runs,
+          failingTests: [...(repeat.failingTests ?? [])],
+          firstErrorLine: repeat.firstErrorLine ?? null,
+          logPath: repeat.logPath ?? null,
+        }
+      : null,
   };
 }
 

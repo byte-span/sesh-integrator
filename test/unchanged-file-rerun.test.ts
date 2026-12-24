@@ -185,6 +185,25 @@ describe("rerun of failing files the session did not change", () => {
     );
   });
 
+  it("does not rerun a package-relative file the session changed", async () => {
+    const root = await temporary();
+    const output = quiet();
+    const script = await fakeRunner(root, "pass");
+    const path = "apps/hub/test/flaky.test.ts";
+    await mkdir(join(root, "apps", "hub", "test"), { recursive: true });
+    await writeFile(join(root, path), "test\n");
+    execFileSync("git", ["init"], { cwd: root });
+    execFileSync("git", ["add", path], { cwd: root });
+    const error = await runValidation([[process.execPath, script]], root, {
+      changedPaths: [path],
+    }).catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(ValidationFailure);
+    expect(await runs(root)).toEqual([[]]);
+    expect(output.join("")).toContain(
+      "Failing test files not rerun: this session changed test/flaky.test.ts.",
+    );
+  });
+
   it("does not rerun when the failing files cannot be identified", async () => {
     const root = await temporary();
     quiet();

@@ -92,6 +92,7 @@ import {
   ValidationAlreadyFailed,
 } from "./repeat-validation.js";
 import { recordValidationReruns } from "./unchanged-file-rerun.js";
+import { targetCheckRunner } from "./target-check.js";
 import {
   recoverDivergedTarget,
   withdrawLocalPromotion,
@@ -1491,6 +1492,12 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
             phase: "source",
             ...(queueBypass ? { queueBypass } : {}),
             changedPaths: paths,
+            // BYT-444: failing unchanged files are checked on the target tip,
+            // and changed test files run again to catch flaky tests.
+            ...(targetCheckRunner(repository, session)
+              ? { checkOnTarget: targetCheckRunner(repository, session)! }
+              : {}),
+            changedTestRepeats: repository.changedTestRepeats ?? 2,
             onCommandSuccess: async (command) => {
               successfulCommands.push(command);
             },
@@ -3016,7 +3023,7 @@ async function withdrawRejectedPromotion(
   );
   if ("blocked" in outcome) {
     process.stderr.write(
-      `Warning: ${branch} keeps the unpushed ${promoted} of ${session.id} while it replays on the remote: ${outcome.blocked}. If the replay does not finish, a later integration restores ${branch} once it is no longer checked out.\n`,
+      `Warning: ${branch} keeps the unpushed ${promoted} of ${session.id} while it replays on the remote: ${outcome.blocked}. If the replay does not finish, a later integration, or seshx restore-target, restores ${branch} once that checkout is clean.\n`,
     );
     return;
   }

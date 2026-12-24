@@ -182,6 +182,63 @@ describe("investigations that fail or answer badly", () => {
     });
   }
 
+  // Vitest in a workspace package names files relative to that package.
+  it.each([
+    {
+      name: "one package has the file",
+      packages: ["hub"],
+      files: { changedBySession: ["tests/x.test.ts"], notChangedBySession: [] },
+      line: "tests/x.test.ts",
+      fix: "Fix the failure in files this session changed (tests/x.test.ts:3)",
+    },
+    {
+      name: "two packages have the file",
+      packages: ["hub", "web"],
+      files: {
+        changedBySession: [],
+        notChangedBySession: [],
+        unknown: ["tests/x.test.ts"],
+      },
+      line: "could not tell (tests/x.test.ts may be changed by this session)",
+      fix: "Check which files the failure names (tests/x.test.ts)",
+    },
+  ])(
+    "matches a package-relative failing file when $name",
+    async ({ packages, files, line, fix }) => {
+      const root = await mkdtemp(join(tmpdir(), "handoff-incident-"));
+      roots.push(root);
+      process.env.PARALLEL_INTEGRATOR_HOME = join(root, "runtime");
+      await configureCodex(join(root, "missing-claude"), "claude");
+      const value = await failedSession(root);
+      for (const name of packages) {
+        const tests = join(value.worktreePath, "apps", name, "tests");
+        await mkdir(tests, { recursive: true });
+        await writeFile(join(tests, "x.test.ts"), "test\n");
+      }
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: value.worktreePath });
+      git("add", "-A");
+      git("commit", "-m", "package tests");
+      value.validationFailure!.failingTests = ["tests/x.test.ts > x > works"];
+      value.validationFailure!.failureLocations = ["tests/x.test.ts:3"];
+      const incident = await recordIncident(
+        value,
+        "Validation failed (1): pnpm test",
+      );
+      expect(incident.failingFiles).toEqual(files);
+      expect(incident.proposedFix).toContain(fix);
+      const printed: string[] = [];
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        printed.push(String(chunk));
+        return true;
+      });
+      writeIncidentSummary(incident);
+      expect(printed.join("")).toContain(
+        `Failing files changed by this session: ${line}\n`,
+      );
+    },
+  );
+
   /** A fake Claude Code that logs each request, then runs `respond`. */
   async function fakeClaude(root: string, respond: string): Promise<string> {
     const calls = join(root, "calls.jsonl");

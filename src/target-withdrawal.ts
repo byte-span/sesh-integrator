@@ -9,6 +9,7 @@ import {
   listWorktrees,
   refCommit,
 } from "./git.js";
+import { branchHolder, moveBranch } from "./branch-move.js";
 import { run } from "./process.js";
 import { targetBranch } from "./promotion.js";
 import { readSessions, updateSessionRecord } from "./runtime.js";
@@ -37,9 +38,9 @@ export type WithdrawOutcome =
   { withdrawn: WithdrawnLocalPromotion } | { blocked: string };
 
 /**
- * Moves the local target from `from` back to `to`. Never touches a checked-out
- * target: a worktree holding it is the user's, so that case is left alone and
- * reported as `blocked`.
+ * Moves the local target from `from` back to `to`. A clean worktree that has
+ * the target checked out is detached and checked back out at `to`
+ * (BYT-417); a dirty or busy one is left alone and reported as `blocked`.
  */
 export async function withdrawLocalPromotion(
   repository: RepositoryConfig,
@@ -55,12 +56,10 @@ export async function withdrawLocalPromotion(
     return {
       blocked: `${branch} is at ${current ?? "(missing)"}, not ${from}`,
     };
-  const worktrees = await listWorktrees(repository.path);
-  const holders = worktrees.filter((item) => item.branch === ref);
-  if (holders.length > 0)
-    return {
-      blocked: `${branch} is checked out in ${holders.map((item) => item.path).join(", ")}`,
-    };
+  // BYT-417: a clean checkout of the target moves with it; a dirty one
+  // blocks before anything changes.
+  const holder = await branchHolder(repository.path, branch, from);
+  if ("blocked" in holder) return holder;
   const preservedRef = `${WITHDRAWN_REF_PREFIX}/${owner}/${from}`;
   const preserved = await run("git", ["update-ref", preservedRef, from], {
     cwd: repository.path,
@@ -69,13 +68,8 @@ export async function withdrawLocalPromotion(
     return {
       blocked: `could not preserve ${from} as ${preservedRef}: ${(preserved.stderr || preserved.stdout).trim()}`,
     };
-  const moved = await run("git", ["update-ref", ref, to, from], {
-    cwd: repository.path,
-  });
-  if (moved.code !== 0)
-    return {
-      blocked: `could not move ${branch} from ${from} to ${to}: ${(moved.stderr || moved.stdout).trim()}`,
-    };
+  const moved = await moveBranch(repository.path, branch, from, to);
+  if ("blocked" in moved) return moved;
   return {
     withdrawn: {
       sessionId: owner,
@@ -185,7 +179,7 @@ export async function recoverDivergedTarget(options: {
   );
   if ("blocked" in outcome)
     throw new Error(
-      `${held}. It could not be restored to ${label} at ${remote} automatically because ${outcome.blocked}. Switch that worktree to another branch (keeping any changes), then run the same seshx command again; the unpushed work stays with ${owner.id}.`,
+      `${held}. It could not be restored to ${label} at ${remote} automatically because ${outcome.blocked}. Commit or clean that checkout without discarding work, then run the same seshx command again; the unpushed work stays with ${owner.id}.`,
     );
   const withdrawn = outcome.withdrawn;
   (session.withdrawnLocalPromotions ??= []).push(withdrawn);

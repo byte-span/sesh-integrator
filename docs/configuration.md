@@ -463,7 +463,11 @@ validated commit and is kept under
 `refs/codex-handoff/withdrawn/<session-id>/<commit>`; the session records it in
 `withdrawnLocalPromotions`. A failed, interrupted or abandoned replay therefore
 leaves the target where a later session can fast-forward it. A target checked
-out in a worktree is never moved back; the tool warns and leaves it.
+out in a clean worktree moves too: the worktree is detached, the ref moves
+against its old value, and the branch is checked back out. A dirty or busy
+checkout is never touched; the tool warns and leaves the target, and
+[`seshx restore-target`](commands.md#restore-target) restores it once that
+checkout is clean.
 
 Recovery always replays in the session's own detached worktree under
 `recovery-worktrees/<session-id>/`: its local-target recovery worktree when
@@ -490,10 +494,15 @@ replay on the newer remote.
 
 Nothing is restored, and integration stops naming the session, when the target
 also carries commits that are neither the session's nor on the remote (a real
-rewrite), or when the target is checked out in a worktree. In the second case,
-switch that worktree to another branch, keeping any changes, and run the same
-command again. A diverged target that no session owns is still refused as
+rewrite), or when the worktree that has the target checked out is dirty. In the
+second case, commit or clean that checkout without discarding work and run the
+same command again. A diverged target that no session owns is still refused as
 rewritten remote history.
+
+`begin --sync-target` and `catch-up --sync-target` never restore a target:
+they fail with `target_diverged`. Run
+[`seshx restore-target`](commands.md#restore-target) to restore it whenever
+nothing would be lost, including targets no unfinished session records.
 
 When a replay's validation failed, `seshx resume` fetches the remote target
 again. If it still points at the replayed commit, the preserved merge is
@@ -734,7 +743,8 @@ validation commands:
 - The failing tests must be identified with their files (Vitest/Jest `FAIL`
   headings, pytest `FAILED` lines). If any failing test names no file, or any
   file the failure names (tests or failure locations) was changed by the
-  session, nothing is rerun and the failure blocks as before.
+  session, or may have been because its name fits several files, nothing is
+  rerun and the failure blocks as before.
 - The rerun is the same command with the failing files appended, so the
   repository's own test runner runs them (`npm` gets `--` first). It runs in
   the same validation turn, build queue slot and resources; never the full
@@ -750,9 +760,46 @@ validation commands:
 - Otherwise validation fails as before. The failure record describes the first
   run and keeps the rerun's command, outcome, failing tests, first error and
   log under `unchangedFileRerun`.
+- When the rerun failed too (source validation), the same rerun command runs
+  once more on a clean, disposable checkout of the target tip (the remote's tip
+  when it is newer than the local target), after the repository's setup
+  commands. The result goes in `unchangedFileRerun.targetCheck` and the
+  validation output:
+  - `failing-on-target`: the files fail there too, so they are already broken
+    or flaky on the target, not caused by this session.
+  - `passing-on-target` with `targetMoved: true`: the target has commits the
+    session lacks that likely fix them; [`seshx catch-up`](commands.md#catch-up)
+    brings them in, and validation runs again in full on the merged tree.
+  - `passing-on-target` with `targetMoved: false`: they pass at the session's
+    base, so they fail only with this session's change.
+  - `unconfirmed` or `not-run` (with `reason`): nothing could be told.
+
+  Validation still fails in every case: the check is evidence for whoever acts
+  on the failure, never a reason to pass. Set `targetCheck: false` on a
+  repository to turn it off. `seshx status --session <id> --json` reports it
+  under `session.validationFailure`.
 
 Combined integration-batch validation does not rerun; a failed batch already
 falls back to integrating its sessions one at a time.
+
+#### Repeating the test files a session changed
+
+To catch flaky new or changed tests before handoff, source validation runs the
+test files the session changed (paths under a `test`, `tests` or `__tests__`
+folder, `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `*_test.go`) again,
+`changedTestRepeats` times (default 2; 0 turns it off, at most 10), after a
+command that ran tests passed. The first, full run is the run under full-suite
+load; the repeats run the files on their own, with the same command and the
+files appended as for the rerun above.
+
+- Only a command whose output shows a test runner's summary is repeated.
+- A repeat that fails naming a failing test in a changed file fails validation
+  with `Flaky test: ...`, and the record keeps `changedTestRepeat` (command,
+  files, which run failed, failing tests, first error, log). The session's
+  agent fixes the test before handing off again.
+- A repeat that fails without naming such a test (for example because another
+  command's runner owns those files) stops the repeats for that command and
+  says so; validation goes on.
 
 `validationCache` defaults to `session`: successful commands are reusable only
 for the same Git tree, command fingerprint, platform, architecture, and Node
