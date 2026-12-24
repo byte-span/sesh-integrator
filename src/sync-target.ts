@@ -100,7 +100,7 @@ async function syncLocked(
   if (before && !(await isAncestor(repository.path, before, remoteCommit)))
     throw new CodedError(
       "target_diverged",
-      `Local ${branch} at ${before} and ${remote}/${branch} at ${remoteCommit} have diverged; nothing was changed. Reconcile ${branch} manually (never reset or force) and retry. ${remoteTipSource(remote, branch)}`,
+      `Local ${branch} at ${before} and ${remote}/${branch} at ${remoteCommit} have diverged; nothing was changed. Run seshx restore-target to put ${branch} back on ${remote}/${branch} when every local-only commit is kept elsewhere (it refuses otherwise), then retry. ${remoteTipSource(remote, branch)}`,
     );
 
   const holders = (await listWorktrees(repository.path)).filter(

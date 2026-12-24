@@ -1195,6 +1195,21 @@ fast-forward: an unchecked-out ref by an atomic expected-old `update-ref`
 continue. `target_diverged`, `target_dirty` (only when the target must move)
 and `fetch_failed` fail with nothing changed. It never resets or forces.
 
+`seshx restore-target [--policy-file <path>] [--json]` (BYT-417) puts a
+diverged local target back on its remote tip only when nothing would be lost.
+It refuses while any process holds the repository lock, fetches the tip
+through a private ref, and refuses unless every local-only commit is on the
+remote by patch ID, reachable from a session branch or a `refs/codex-handoff/`
+or `refs/sesh-integrator/` recovery ref, or a two-parent merge of such commits
+whose tree is exactly their clean merge. It writes
+`backup/<branch>-<short-sha>` first, then moves the ref with an expected-old
+`update-ref`; a clean worktree holding the target is detached and checked back
+out, a dirty one is refused. It never resets, forces or deletes. Its
+`sesh-integrator/restore-target@1` document lists the local-only commits and
+where each is kept, and the sessions whose promoted or integrated commit is no
+longer on the target. Withdrawing a rejected promotion before a replay uses the
+same clean-checkout move.
+
 `begin --json` and `status --session <id> --json` print exactly one
 `sesh-integrator/session-status@1` document on stdout and send human and
 relayed child output to stderr; `begin` adds `sync` only with `--sync-target`.

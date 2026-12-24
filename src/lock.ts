@@ -465,7 +465,7 @@ export interface LockOwnerSession {
   label: string;
 }
 
-const TICKET = /^\s*\[?([A-Z][A-Z0-9]{0,15}-\d{1,9})\b/;
+export const TICKET = /^\s*\[?([A-Z][A-Z0-9]{0,15}-\d{1,9})\b/;
 
 /** BYT-240: the session behind a dead lock owner, named in stale lock messages. */
 export async function describeLockOwner(

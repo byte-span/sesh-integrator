@@ -3016,7 +3016,7 @@ async function withdrawRejectedPromotion(
   );
   if ("blocked" in outcome) {
     process.stderr.write(
-      `Warning: ${branch} keeps the unpushed ${promoted} of ${session.id} while it replays on the remote: ${outcome.blocked}. If the replay does not finish, a later integration restores ${branch} once it is no longer checked out.\n`,
+      `Warning: ${branch} keeps the unpushed ${promoted} of ${session.id} while it replays on the remote: ${outcome.blocked}. If the replay does not finish, a later integration, or seshx restore-target, restores ${branch} once that checkout is clean.\n`,
     );
     return;
   }

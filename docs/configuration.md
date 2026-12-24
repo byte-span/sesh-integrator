@@ -463,7 +463,11 @@ validated commit and is kept under
 `refs/codex-handoff/withdrawn/<session-id>/<commit>`; the session records it in
 `withdrawnLocalPromotions`. A failed, interrupted or abandoned replay therefore
 leaves the target where a later session can fast-forward it. A target checked
-out in a worktree is never moved back; the tool warns and leaves it.
+out in a clean worktree moves too: the worktree is detached, the ref moves
+against its old value, and the branch is checked back out. A dirty or busy
+checkout is never touched; the tool warns and leaves the target, and
+[`seshx restore-target`](commands.md#restore-target) restores it once that
+checkout is clean.
 
 Recovery always replays in the session's own detached worktree under
 `recovery-worktrees/<session-id>/`: its local-target recovery worktree when
@@ -490,10 +494,15 @@ replay on the newer remote.
 
 Nothing is restored, and integration stops naming the session, when the target
 also carries commits that are neither the session's nor on the remote (a real
-rewrite), or when the target is checked out in a worktree. In the second case,
-switch that worktree to another branch, keeping any changes, and run the same
-command again. A diverged target that no session owns is still refused as
+rewrite), or when the worktree that has the target checked out is dirty. In the
+second case, commit or clean that checkout without discarding work and run the
+same command again. A diverged target that no session owns is still refused as
 rewritten remote history.
+
+`begin --sync-target` and `catch-up --sync-target` never restore a target:
+they fail with `target_diverged`. Run
+[`seshx restore-target`](commands.md#restore-target) to restore it whenever
+nothing would be lost, including targets no unfinished session records.
 
 When a replay's validation failed, `seshx resume` fetches the remote target
 again. If it still points at the replayed commit, the preserved merge is
