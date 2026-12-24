@@ -734,7 +734,8 @@ validation commands:
 - The failing tests must be identified with their files (Vitest/Jest `FAIL`
   headings, pytest `FAILED` lines). If any failing test names no file, or any
   file the failure names (tests or failure locations) was changed by the
-  session, nothing is rerun and the failure blocks as before.
+  session, or may have been because its name fits several files, nothing is
+  rerun and the failure blocks as before.
 - The rerun is the same command with the failing files appended, so the
   repository's own test runner runs them (`npm` gets `--` first). It runs in
   the same validation turn, build queue slot and resources; never the full

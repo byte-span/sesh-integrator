@@ -25,6 +25,7 @@ import {
   boundedTail,
   failureLocations,
   failureSignature,
+  fileChange,
   outputTailBytes,
   outputTailLines,
   sampleQueueLoad,
@@ -478,6 +479,48 @@ describe("incident fingerprint", () => {
         later,
       ),
     ).toBe(legacy("active", later));
+  });
+});
+
+describe("whether the session changed a reported file", () => {
+  const hub = "apps/hub/tests/x.test.ts";
+  const web = "apps/web/tests/x.test.ts";
+  const root = "tests/x.test.ts";
+  it.each([
+    ["workspace-relative", root, [hub], [hub], "changed"],
+    ["dot-relative", "../hub/tests/x.test.ts", [hub], [hub, web], "changed"],
+    ["repository-relative", hub, [hub], [hub, web], "changed"],
+    ["repository-relative, unchanged", web, [hub], [hub, web], "unchanged"],
+    ["absolute", `/work/repo/${hub}`, [hub], [hub, root], "changed"],
+    [
+      "absolute, not a root file",
+      `/w/${hub}`,
+      [root],
+      [hub, root],
+      "unchanged",
+    ],
+    ["Windows relative", "tests\\x.test.ts", [hub], [hub], "changed"],
+    [
+      "Windows absolute in another case",
+      "c:\\Work\\Repo\\Apps\\Hub\\tests\\X.test.ts",
+      [hub],
+      [hub, root],
+      "changed",
+    ],
+    ["two changed files", root, [hub, web], [hub, web], "unknown"],
+    ["a changed and an unchanged file", root, [hub], [hub, web], "unknown"],
+    ["a changed file and the root's", root, [hub], [hub, root], "unknown"],
+    ["no repository list", root, [hub], undefined, "unknown"],
+    ["a moved file", root, [hub, web], [web], "changed"],
+    [
+      "a partial file name",
+      "x.test.ts",
+      ["a/prefix-x.test.ts"],
+      [],
+      "unchanged",
+    ],
+  ])("%s", (_name, file, changed, files, expected) => {
+    expect(fileChange(file, changed, files)).toBe(expected);
   });
 });
 
