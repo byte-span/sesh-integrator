@@ -33,16 +33,25 @@ import type {
   ValidationStep,
   ValidationCommand,
   ValidationFailureRecord,
+  TargetCheckRunner,
   ValidationRerun,
 } from "./types.js";
-import { planUnchangedFileRerun, rerunPassed } from "./unchanged-file-rerun.js";
+import {
+  planUnchangedFileRerun,
+  rerunCommand,
+  rerunPassed,
+} from "./unchanged-file-rerun.js";
 import { validationCommandValue } from "./validation.js";
 import { planProgressStep, type StepHandle } from "./progress.js";
 import { redactSecrets } from "./redaction.js";
 import {
   captureValidationOutput,
+  changedTestFiles,
   describeQueueLoad,
+  describeTargetCheck,
   describeValidationRerun,
+  ranTests,
+  sameFile,
   sampleQueueLoad,
   testNameFile,
   type ValidationOutputEvidence,
@@ -184,6 +193,16 @@ export async function runValidation(
      * are all in other files reruns those files once before it blocks.
      */
     changedPaths?: string[];
+    /**
+     * BYT-444: runs failing unchanged files on a clean checkout of the target
+     * tip after their rerun failed in the session (target-check.ts).
+     */
+    checkOnTarget?: TargetCheckRunner;
+    /**
+     * BYT-444: extra runs of the changed test files after a test command that
+     * ran them passed (source validation only; 0 or omitted: none).
+     */
+    changedTestRepeats?: number;
   } = {},
 ): Promise<{
   cacheHits: number;
@@ -374,6 +393,8 @@ async function runValidationCommand(
     progress?: StepHandle | undefined;
     changedPaths?: string[] | undefined;
     reruns?: ValidationRerun[];
+    checkOnTarget?: TargetCheckRunner | undefined;
+    changedTestRepeats?: number | undefined;
   },
 ): Promise<void> {
   const command = validationCommandValue(entry);
@@ -420,7 +441,10 @@ async function runValidationCommand(
             options.queueBypass,
             options.progress,
           );
-          if (result.code === 0) return true;
+          if (result.code === 0) {
+            await repeatChangedTests(result);
+            return true;
+          }
           const message = `Validation failed (${result.code}): ${command.join(" ")}`;
           if (classification !== "transient" || attempt === maxAttempts) {
             const evidence = await captureValidationOutput(result, {
@@ -539,6 +563,13 @@ async function runValidationCommand(
         ? `Rerun of unchanged failing files failed again (${result.code}); validation fails.\n`
         : "Rerun of unchanged failing files exited 0 without naming every file it was given; validation fails.\n",
     );
+    // BYT-444: tell "already failing on the target" from "fails only here".
+    const targetCheck =
+      outcome === "failed" && options.checkOnTarget
+        ? await options.checkOnTarget(plan.command, plan.files)
+        : undefined;
+    if (targetCheck)
+      process.stderr.write(`${describeTargetCheck(targetCheck)}\n`);
     return {
       command: plan.command,
       files: plan.files,
@@ -547,14 +578,85 @@ async function runValidationCommand(
       ...(again.failingTests ? { failingTests: again.failingTests } : {}),
       ...(again.firstErrorLine ? { firstErrorLine: again.firstErrorLine } : {}),
       ...(again.logPath ? { logPath: again.logPath } : {}),
+      ...(targetCheck ? { targetCheck } : {}),
     };
+  }
+
+  /**
+   * BYT-444: after a test command passed, run the test files this session
+   * changed again, `changedTestRepeats` times, so a flaky new or changed test
+   * fails before handoff instead of on a later session. Only a command whose
+   * output shows a test runner's summary is repeated, and a repeat whose
+   * failure names no failing test (such as files another command's runner
+   * owns) says nothing about them: the repeats stop there.
+   */
+  async function repeatChangedTests(first: CommandResult): Promise<void> {
+    const runs = options.changedTestRepeats ?? 0;
+    if (runs <= 0 || (options.phase ?? "source") !== "source") return;
+    const files = changedTestFiles(options.changedPaths ?? [], cwd);
+    if (!files.length || !ranTests(first)) return;
+    const repeat = rerunCommand(command, files);
+    for (let run = 1; run <= runs; run += 1) {
+      process.stdout.write(
+        `Running the test files this session changed again (${run}/${runs}) to catch flaky tests: ${repeat.join(" ")}\n`,
+      );
+      const result = await runQueued(
+        repeat[0],
+        repeat.slice(1),
+        cwd,
+        `${options.phase ?? "source"} validation`,
+        options.sessionId,
+        options.queueBypass,
+        options.progress,
+      );
+      if (result.code === 0) continue;
+      const evidence = await captureValidationOutput(result, {
+        command: repeat,
+        cwd,
+        phase: "source",
+        attempt: run + 1,
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      });
+      const failing = (evidence.failingTests ?? []).filter((test) => {
+        const file = testNameFile(test);
+        return !!file && files.some((changed) => sameFile(file, changed));
+      });
+      if (!failing.length || wasInterrupted(result)) {
+        process.stderr.write(
+          `Repeat run of the changed test files exited ${result.code} without naming a failing test among them; not repeating them further.\n`,
+        );
+        return;
+      }
+      throw await failure(
+        `Flaky test: ${failing.join(", ")} passed in ${command.join(" ")} and failed when the changed test files ran again (${run}/${runs})`,
+        1,
+        {
+          ...evidence,
+          changedTestRepeat: {
+            command: repeat,
+            files,
+            run,
+            runs,
+            exitCode: result.code,
+            failingTests: failing,
+            ...(evidence.firstErrorLine
+              ? { firstErrorLine: evidence.firstErrorLine }
+              : {}),
+            ...(evidence.logPath ? { logPath: evidence.logPath } : {}),
+          },
+        },
+      );
+    }
   }
 
   async function failure(
     message: string,
     attempts: number,
     evidence: ValidationOutputEvidence &
-      Pick<ValidationFailureRecord, "unchangedFileRerun" | "interrupted"> = {},
+      Pick<
+        ValidationFailureRecord,
+        "unchangedFileRerun" | "interrupted" | "changedTestRepeat"
+      > = {},
   ): Promise<ValidationFailure> {
     // Queue load separates resource contention from a code defect. Output
     // evidence exists only when the command ran to an exit code.

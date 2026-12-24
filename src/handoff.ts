@@ -92,6 +92,7 @@ import {
   ValidationAlreadyFailed,
 } from "./repeat-validation.js";
 import { recordValidationReruns } from "./unchanged-file-rerun.js";
+import { targetCheckRunner } from "./target-check.js";
 import {
   recoverDivergedTarget,
   withdrawLocalPromotion,
@@ -1491,6 +1492,12 @@ export async function validateCommand(sessionId?: string): Promise<Session> {
             phase: "source",
             ...(queueBypass ? { queueBypass } : {}),
             changedPaths: paths,
+            // BYT-444: failing unchanged files are checked on the target tip,
+            // and changed test files run again to catch flaky tests.
+            ...(targetCheckRunner(repository, session)
+              ? { checkOnTarget: targetCheckRunner(repository, session)! }
+              : {}),
+            changedTestRepeats: repository.changedTestRepeats ?? 2,
             onCommandSuccess: async (command) => {
               successfulCommands.push(command);
             },

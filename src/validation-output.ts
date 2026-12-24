@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -16,6 +17,7 @@ import type {
   Command,
   CommandResult,
   QueueLoadNote,
+  TargetCheck,
   ValidationFailureRecord,
   ValidationRerun,
 } from "./types.js";
@@ -440,6 +442,59 @@ export function describeValidationRerun(rerun: ValidationRerun): string {
   return `Flaky test passed on rerun (${rerun.phase} validation): ${rerun.test} in ${rerun.file}${rerun.firstError ? `; first error: ${rerun.firstError}` : ""}`;
 }
 
+/** BYT-444: the target check of failing unchanged files, in one line. */
+export function describeTargetCheck(check: TargetCheck): string {
+  const at = `${check.targetBranch}${check.targetCommit ? ` at ${check.targetCommit.slice(0, 12)}` : ""}`;
+  const files = check.files.join(", ");
+  switch (check.outcome) {
+    case "failing-on-target":
+      return `Failing files on the target (${at}): ${files} fail there too, so they are already failing or flaky on ${check.targetBranch}, not caused by this session${check.firstErrorLine ? `; first error: ${check.firstErrorLine}` : ""}${check.logPath ? `; full output ${check.logPath}` : ""}`;
+    case "passing-on-target":
+      return check.targetMoved
+        ? `Failing files on the target (${at}): ${files} pass there, and ${check.targetBranch} has commits this session lacks, which likely fix them; seshx catch-up brings them in`
+        : `Failing files on the target (${at}): ${files} pass there, at this session's base, so they fail only with this session's change`;
+    case "unconfirmed":
+      return `Failing files on the target (${at}): the run exited 0 without showing that it ran ${files}`;
+    case "not-run":
+      return `Failing files on the target: not checked (${check.reason ?? "unknown reason"})`;
+  }
+}
+
+/** Test files by name: under a test folder, `*.test.*`/`*.spec.*`, or pytest's `test_*.py`/`*_test.py`. */
+const testFilePattern =
+  /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$/;
+
+/** BYT-444: the changed paths that are test files and still exist under `cwd`. */
+export function changedTestFiles(
+  changedPaths: string[],
+  cwd: string,
+): string[] {
+  return changedPaths
+    .map((path) => path.replaceAll("\\", "/"))
+    .filter(
+      (path) =>
+        testFilePattern.test(path) &&
+        sourceFilePattern.test(path) &&
+        existsSync(join(cwd, path)),
+    );
+}
+
+/** Whether a command's output shows a test runner's summary (Vitest, Jest, node:test, pytest, Go). */
+export function ranTests(result: { stdout: string; stderr: string }): boolean {
+  const output = stripVTControlCharacters(`${result.stdout}\n${result.stderr}`);
+  return /^\s*(?:Test Files\s+\d+ passed|Tests?:\s+\d+ passed|Test Suites:\s+\d+ passed|# pass \d+|ℹ pass \d+)|=+ \d+ passed\b|^ok\s+\S+\s+[\d.]+s$/m.test(
+    output,
+  );
+}
+
+/** Whether `named` (as a runner printed it) is the repository-relative `path`. */
+export function sameFile(named: string, path: string): boolean {
+  const name = named.replaceAll("\\", "/").replace(/^(?:\.\.?\/)+/, "");
+  return (
+    name === path || name.endsWith(`/${path}`) || path.endsWith(`/${name}`)
+  );
+}
+
 /** Preserved evidence of a validation failure as label/value pairs. */
 export function validationFailureEvidence(
   failure: ValidationFailureRecord,
@@ -464,6 +519,14 @@ export function validationFailureEvidence(
     lines.push([
       "rerun of unchanged failing files",
       `${rerun.outcome === "failed" ? `failed again (exit ${rerun.exitCode ?? "unknown"})` : "exited 0 without naming every file"}: ${rerun.command.join(" ")}${rerun.failingTests?.length ? `; failing tests: ${listSome(rerun.failingTests, 3)}` : ""}${rerun.firstErrorLine ? `; first error: ${rerun.firstErrorLine}` : ""}${rerun.logPath ? `; full output ${rerun.logPath}` : ""}`,
+    ]);
+  if (rerun?.targetCheck)
+    lines.push(["on the target", describeTargetCheck(rerun.targetCheck)]);
+  const repeat = failure.changedTestRepeat;
+  if (repeat)
+    lines.push([
+      "repeat of changed test files",
+      `run ${repeat.run}/${repeat.runs} failed (exit ${repeat.exitCode}): ${repeat.command.join(" ")}${repeat.failingTests?.length ? `; failing tests: ${listSome(repeat.failingTests, 3)}` : ""}${repeat.logPath ? `; full output ${repeat.logPath}` : ""}`,
     ]);
   if (failure.logPath) lines.push(["full output log", failure.logPath]);
   else if (failure.logError)

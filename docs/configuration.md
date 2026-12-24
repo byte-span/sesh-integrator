@@ -760,9 +760,46 @@ validation commands:
 - Otherwise validation fails as before. The failure record describes the first
   run and keeps the rerun's command, outcome, failing tests, first error and
   log under `unchangedFileRerun`.
+- When the rerun failed too (source validation), the same rerun command runs
+  once more on a clean, disposable checkout of the target tip (the remote's tip
+  when it is newer than the local target), after the repository's setup
+  commands. The result goes in `unchangedFileRerun.targetCheck` and the
+  validation output:
+  - `failing-on-target`: the files fail there too, so they are already broken
+    or flaky on the target, not caused by this session.
+  - `passing-on-target` with `targetMoved: true`: the target has commits the
+    session lacks that likely fix them; [`seshx catch-up`](commands.md#catch-up)
+    brings them in, and validation runs again in full on the merged tree.
+  - `passing-on-target` with `targetMoved: false`: they pass at the session's
+    base, so they fail only with this session's change.
+  - `unconfirmed` or `not-run` (with `reason`): nothing could be told.
+
+  Validation still fails in every case: the check is evidence for whoever acts
+  on the failure, never a reason to pass. Set `targetCheck: false` on a
+  repository to turn it off. `seshx status --session <id> --json` reports it
+  under `session.validationFailure`.
 
 Combined integration-batch validation does not rerun; a failed batch already
 falls back to integrating its sessions one at a time.
+
+#### Repeating the test files a session changed
+
+To catch flaky new or changed tests before handoff, source validation runs the
+test files the session changed (paths under a `test`, `tests` or `__tests__`
+folder, `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.py`, `*_test.go`) again,
+`changedTestRepeats` times (default 2; 0 turns it off, at most 10), after a
+command that ran tests passed. The first, full run is the run under full-suite
+load; the repeats run the files on their own, with the same command and the
+files appended as for the rerun above.
+
+- Only a command whose output shows a test runner's summary is repeated.
+- A repeat that fails naming a failing test in a changed file fails validation
+  with `Flaky test: ...`, and the record keeps `changedTestRepeat` (command,
+  files, which run failed, failing tests, first error, log). The session's
+  agent fixes the test before handing off again.
+- A repeat that fails without naming such a test (for example because another
+  command's runner owns those files) stops the repeats for that command and
+  says so; validation goes on.
 
 `validationCache` defaults to `session`: successful commands are reusable only
 for the same Git tree, command fingerprint, platform, architecture, and Node
