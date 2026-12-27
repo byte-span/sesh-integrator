@@ -18,6 +18,7 @@ import { run } from "./process.js";
 import { terminalStatuses } from "./coordinator.js";
 import {
   inspectLeftoverMerge,
+  inspectOwnLeftoverMerge,
   saveAndAbortMerge,
   savedMergeLine,
   type SavedMerge,
@@ -160,6 +161,36 @@ export async function acquireRepoLock(
               integrationWorktree,
             )
           ).join("\n") + "\n",
+        );
+        announcedOwner = "";
+        continue;
+      }
+      // BYT-511: this session's own earlier run died mid-merge. Integrate
+      // redoes that merge from the ready commit, so a leftover of exactly it,
+      // with nothing to lose, is saved and aborted and the lock reclaimed.
+      if (
+        owner.sessionId === sessionId &&
+        recovery.merge &&
+        ownerSession.session
+      ) {
+        const merge = await inspectOwnLeftoverMerge(
+          integrationWorktree,
+          ownerSession.session,
+        );
+        if (merge.blockers.length)
+          throw new Error(
+            `${stale}, but it was not removed: an unfinished Git merge exists in ${integrationWorktree} and was kept, because ${merge.blockers.join("; ")}. Inspect ${integrationWorktree} and ${lockPath} manually.`,
+          );
+        let saved: SavedMerge | undefined;
+        await reclaimDeadLock(lockPath, owner, async () => {
+          saved = await saveAndAbortMerge(integrationWorktree, merge, {
+            sessionId: owner.sessionId,
+            pid: owner.pid,
+            lockPath,
+          });
+        });
+        process.stdout.write(
+          `${savedMergeLine(integrationWorktree, saved!)}\nRemoved stale lock ${lockPath} of ${owner.sessionId} (dead pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt}): its own earlier run left that merge behind; integration redoes it.\n`,
         );
         announcedOwner = "";
         continue;

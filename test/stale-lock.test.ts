@@ -303,6 +303,38 @@ it("BYT-249: a dead abandoned owner's clean merge is saved, aborted and its lock
   await releaseRepoLock(lock);
 });
 
+it("BYT-511: a ready session's own dead run's merge of its ready commit is saved and aborted, and only that merge", async () => {
+  const other = await interruptedRecovery();
+  await ownerRecord("ready", "session-a", { readyCommit: other.head });
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  // MERGE_HEAD is not the session's ready commit: kept, lock kept.
+  await expect(
+    acquireRepoLock("repo", "session-a", 0, other.worktree),
+  ).rejects.toThrow(
+    `MERGE_HEAD is ${other.target}, not the ready commit ${other.head} of session-a`,
+  );
+  expect((await readLockMetadata(other.lockPath))?.pid).toBe(99_999_999);
+  expect(git(other.worktree, "rev-parse", "MERGE_HEAD")).toBe(other.target);
+
+  const own = await interruptedRecovery();
+  await ownerRecord("ready", "session-a", { readyCommit: own.target });
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const lock = await acquireRepoLock("repo", "session-a", 0, own.worktree);
+  const text = printed(output);
+  expect(text).toContain(
+    `Aborted the unfinished merge of ${own.target} into ${own.head} in ${own.worktree}`,
+  );
+  expect(text).toContain(
+    `its own earlier run left that merge behind; integration redoes it.`,
+  );
+  expect((await readLockMetadata(own.lockPath))?.pid).toBe(process.pid);
+  expect(() =>
+    git(own.worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD"),
+  ).toThrow();
+  expect(git(own.worktree, "status", "--porcelain")).toBe("");
+  await releaseRepoLock(lock);
+});
+
 it("BYT-249: keeps a dead finished owner's merge that has conflicts or that an unfinished session may resume", async () => {
   const conflicted = await interruptedRecovery(true);
   await ownerRecord("abandoned");

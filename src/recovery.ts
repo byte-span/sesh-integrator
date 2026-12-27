@@ -546,7 +546,8 @@ async function readVerifiedManifest(
     );
   if (hash !== session.recoveryBundle.manifestHash) {
     // A process can stop between publishing bundle evidence and the session pointer.
-    // Accept only independently retained, hash-linked local recovery evidence.
+    // Accept a newer manifest only when retained, hash-verified history links it back to
+    // the saved hash, whatever kind of snapshot it added.
     const history = join(session.recoveryBundle.path, "manifests");
     let cursor = hash;
     let found = false;
@@ -566,13 +567,14 @@ async function readVerifiedManifest(
       if (!prior.previousManifestHash) break;
       cursor = prior.previousManifestHash;
     }
-    const local = [...manifest.snapshots]
-      .reverse()
-      .find((s) => s.kind === "local-target");
-    if (!found || !local?.localTarget)
+    if (!found)
       throw new Error(`Recovery manifest hash mismatch for ${session.id}`);
-    session.localTargetRecovery = { ...local.localTarget };
-    session.recoveryPhase = "local_target";
+    // Only a local-target snapshot as the latest evidence moves the session into local-target recovery.
+    const latest = manifest.snapshots.at(-1);
+    if (latest?.kind === "local-target" && latest.localTarget) {
+      session.localTargetRecovery = { ...latest.localTarget };
+      session.recoveryPhase = "local_target";
+    }
     session.recoveryBundle.manifestHash = hash;
   }
   return manifest;

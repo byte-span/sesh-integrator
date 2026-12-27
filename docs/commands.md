@@ -695,6 +695,20 @@ An unfinished owner session, or a live owner process, is never touched: the
 error names `seshx resume --session <id>`, or `seshx abandon --session <id>
 --cancelled` when its task was cancelled.
 
+A session's own earlier run that died mid-merge is the one exception, since
+`integrate` redoes that merge from the ready commit. When the session is
+`ready` and its integration worktree holds an unfinished merge whose only
+`MERGE_HEAD` is its ready commit, with no unresolved files and no unstaged or
+untracked changes, the next `integrate` saves and aborts that merge the same
+way, reclaims the dead lock if the run left one, and merges again. Any other
+leftover merge stops with the reason, changing nothing.
+
+The manifest in a session's recovery bundle may be newer than the hash the
+session recorded, when a run stopped between writing a snapshot and saving the
+session. It is accepted when its saved history (`manifests/<hash>.json`) links
+back to the recorded hash, whatever kind of snapshot it added; otherwise the
+command stops with `Recovery manifest hash mismatch`.
+
 Build-queue command entries left `running` by a dead owner are released the
 same way by the next queued command, once the owner's session record is
 finished and no process it started still runs: none names it as parent or

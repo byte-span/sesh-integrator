@@ -1,5 +1,6 @@
 // @slow-test (see docs/development.md, "Test tiers")
 // Recovery bundles: resuming failed sessions, legacy bundles and integrity.
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -312,6 +313,62 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(manifest.snapshots.map((item: any) => item.kind)).toContain(
       "merged-tree",
     );
+  });
+
+  it("resumes after a stop between a merged-tree snapshot and saving its manifest hash", async () => {
+    const fixture = await createFixture();
+    const worktree = await addWorktree(fixture, "bundle-unsaved-hash");
+    const allowValidation = join(fixture.root, "allow-unsaved-hash");
+    await runCliOk(fixture, worktree, ["begin", "--summary", "unsaved hash"]);
+    commitFile(worktree, "unsaved.txt", "unsaved\n", "unsaved hash source");
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [
+          process.execPath,
+          "-e",
+          `if(!require('fs').existsSync(${JSON.stringify(allowValidation)}))process.exit(33)`,
+        ],
+      ];
+    });
+    const failed = await runCli(fixture, worktree, [
+      "integrate",
+      "--summary",
+      "unsaved hash failed validation",
+    ]);
+    expect(failed.code).toBe(1);
+    const [session] = await sessions(fixture);
+    const saved = session.recoveryBundle.manifestHash;
+    const root = session.recoveryBundle.path;
+    // What appendSnapshot leaves when the process stops before the session records the new hash:
+    // a newer manifest, retained in history and linked back to the saved one.
+    const manifest = JSON.parse(
+      await readFile(join(root, "manifest.json"), "utf8"),
+    );
+    const merged = manifest.snapshots.find(
+      (item: any) => item.kind === "merged-tree",
+    );
+    expect(merged).toBeDefined();
+    manifest.previousManifestHash = saved;
+    manifest.snapshots.push({ ...merged });
+    const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+    const newer = createHash("sha256").update(bytes).digest("hex");
+    await writeFile(join(root, "manifests", `${newer}.json`), bytes);
+    await writeFile(join(root, "manifest.json"), bytes);
+    await writeFile(allowValidation, "yes\n");
+
+    await runCliOk(fixture, worktree, [
+      "resume",
+      "--retry",
+      "validation allowed",
+    ]);
+
+    const recovered = (await sessions(fixture)).find(
+      (item) => item.worktreePath === worktree,
+    )!;
+    expect(recovered.status).toBe("succeeded");
+    expect(recovered.recoveryBundle.manifestHash).not.toBe(saved);
+    expect(recovered.localTargetRecovery).toBeFalsy();
+    expect(git(fixture.repo, "show", "main:unsaved.txt")).toBe("unsaved");
   });
 
   it("refuses resume when failure injection corrupts a recovery manifest", async () => {
