@@ -851,6 +851,34 @@ failure time, exit code, a bounded redacted output tail, the full log path,
 failing test names or first error line, and build queue load
 ([failure evidence](build-queue.md#failure-evidence)). After the agent assesses the preserved evidence, `resume` verifies
 the clean merge, reacquires its resources, and retries validation.
+`resume` only ever retries the preserved ready commit; when the session's own
+code must change, [`reopen`](#reopen) it first.
+
+### `reopen`
+
+```bash
+seshx reopen --session <session-id> --reason "<what will change>" [--json]
+```
+
+Returns a session whose integration validation failed on its own code
+(`validation_pending`, or `needs_review` with an integration validation
+failure) to `active`, so a fix can be committed, validated and integrated
+with the usual `commit`, `validate` and `integrate` steps.
+
+Under the repository lock it aborts the session's own uncommitted merge of its
+ready commit in its integration worktree, removes that worktree when it is a
+clean detached session-owned one, and archives the failed attempt's recovery
+bundle. The ready commit, completion summary, rollout classification and
+validation failure are cleared from the session and kept, with the reason and
+the bundle, in `session.reopenings`. Failed-validation records stay, so the
+same code is still not validated again without `--retry`.
+
+It refuses, changing nothing, a session with a staging or promoted commit, a
+recovery phase, a local target recovery, a conflict waiting to be resolved, an
+unfinished catch-up, a recorded lock wait, or a source branch that no longer
+contains its ready commit; continue those with `resume`. A failure outside the
+code, such as a flaky test or a missing service, needs no reopen: fix the cause
+and `resume --retry "<what changed>"`.
 
 ### `adopt`
 
@@ -1066,6 +1094,7 @@ Status document, `sesh-integrator/session-status@1`:
     "pendingTargetCatchUp": null,
     "validationFailure": null,
     "validationReruns": [],
+    "reopenings": [],
     "rolloutDisposition": "none",
     "rolloutFollowUps": [],
     "integrationBatch": null,
@@ -1116,6 +1145,7 @@ Status document, `sesh-integrator/session-status@1`:
 | `session.pendingTargetCatchUp`                          | A catch-up merge stopped on conflicts (same fields, without `mergeCommit`), or `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `session.validationFailure`                             | The last validation failure, or `null`: `phase`, `command`, `failedAt`, `failingTests`, `firstErrorLine`, `logPath`, `unchangedFileRerun` (`files`, `outcome`, `failingTests`, `firstErrorLine`, and `targetCheck`: `outcome` (`failing-on-target`, `passing-on-target`, `unconfirmed`, `not-run`), `targetBranch`, `targetCommit`, `baseCommit`, `targetMoved`, `files`, `failingTests`, `firstErrorLine`, `logPath`, `reason`, `checkedAt`; see [rerunning failing files](configuration.md#rerunning-failing-files-the-session-did-not-change)) and `changedTestRepeat` (`files`, `run`, `runs`, `failingTests`, `firstErrorLine`, `logPath`; see [repeating changed test files](configuration.md#repeating-the-test-files-a-session-changed)). |
 | `session.validationReruns`                              | Tests that failed in a file the session did not change and passed on rerun (likely flaky), oldest first: `phase`, `test`, `file`, `firstError`, `passedAt`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `session.reopenings`                                    | Failed integrations [`reopen`](#reopen) set aside, oldest first: `reopenedAt`, `reason`, `previousStatus`, `readyCommit`, `integrationWorktree` (`merge-aborted`, `removed`, `unchanged` or `absent`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `session.rolloutDisposition`, `rolloutFollowUps`        | `none`, `applied`, `automated`, `manual` or `null`; recorded follow-up actions.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `session.integrationBatch`                              | [Batch](configuration.md#integration-batching) the session led or joined: `id`, `role`, `leaderSessionId`, `members`, `outcome` (`batched`, `isolated`, `excluded`, `released` or `null`), `stagingCommit`; else `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `session.delivery`                                      | [Recorded delivery rule](configuration.md#what-a-session-records-and-uses), or `null` without a policy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
