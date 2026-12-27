@@ -546,7 +546,8 @@ async function readVerifiedManifest(
     );
   if (hash !== session.recoveryBundle.manifestHash) {
     // A process can stop between publishing bundle evidence and the session pointer.
-    // Accept only independently retained, hash-linked local recovery evidence.
+    // Accept a newer manifest only when retained, hash-verified history links it back to
+    // the saved hash, whatever kind of snapshot it added.
     const history = join(session.recoveryBundle.path, "manifests");
     let cursor = hash;
     let found = false;

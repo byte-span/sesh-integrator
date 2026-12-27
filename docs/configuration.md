@@ -664,7 +664,9 @@ framework preparation directly from package manifests, including packages
 nested in a monorepo. It currently recognizes Next.js type generation,
 SvelteKit sync, Nuxt prepare, Astro sync, and React Router type generation. It
 skips preparation already present in a package script and does not infer
-deployment, migration, release, or source-rewriting generators. These defaults
+deployment, migration, release, or source-rewriting generators. A
+`package.json` that is empty or not a JSON object, such as one a killed build
+left in its output folder, is skipped with a note naming its path. These defaults
 apply to existing registrations without additional configuration.
 
 The general validation-scope policy is maintained in the

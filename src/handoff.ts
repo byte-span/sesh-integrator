@@ -28,6 +28,11 @@ import {
 import { access, mkdir, readFile } from "node:fs/promises";
 import { constants, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import {
+  inspectOwnLeftoverMerge,
+  saveAndAbortMerge,
+  savedMergeLine,
+} from "./stale-merge.js";
 import { detectAutoConfig } from "./auto-config.js";
 import {
   adoptMovedRegistrationLocked,
@@ -1950,8 +1955,20 @@ async function prepareIntegrationWorktree(
       );
     }
     if (await hasMergeInProgress(path)) {
-      throw new Error(
-        `Integration worktree is not clean; inspect and recover it manually: ${path}`,
+      // BYT-511: under this session's lock, a merge of exactly its ready
+      // commit can only be one its own earlier run left; this run redoes it.
+      const merge = await inspectOwnLeftoverMerge(path, session);
+      if (merge.blockers.length)
+        throw new Error(
+          `Integration worktree is not clean; inspect and recover it manually: ${path} (its unfinished merge was kept, because ${merge.blockers.join("; ")})`,
+        );
+      const saved = await saveAndAbortMerge(path, merge, {
+        sessionId: session.id,
+        pid: process.pid,
+        lockPath: join(runtimePaths().locks, `${session.repositoryId}.lock`),
+      });
+      process.stdout.write(
+        `${savedMergeLine(path, saved)} An earlier run of ${session.id} left it behind; this run redoes the merge.\n`,
       );
     }
     await assertIntegrationWorktreeReady(session, path);

@@ -121,6 +121,33 @@ export async function inspectLeftoverMerge(
   return { head, mergeHeads, blockers };
 }
 
+/**
+ * BYT-511: a merge a dead run of `session` itself left in its integration
+ * worktree. Integrate redoes that merge from the ready commit, so the leftover
+ * may be saved and aborted when it is exactly that merge (MERGE_HEAD is the
+ * session's ready commit and nothing else), the session is ready to integrate,
+ * and nothing in it can be lost by aborting.
+ */
+export async function inspectOwnLeftoverMerge(
+  worktree: string,
+  session: { id: string; status: string; readyCommit?: string | null },
+): Promise<LeftoverMerge> {
+  const merge = await inspectLeftoverMerge(worktree, session.id);
+  if (
+    !session.readyCommit ||
+    merge.mergeHeads.length !== 1 ||
+    merge.mergeHeads[0] !== session.readyCommit
+  )
+    merge.blockers.push(
+      `MERGE_HEAD is ${merge.mergeHeads.join(", ") || "empty"}, not the ready commit ${session.readyCommit ?? "(none recorded)"} of ${session.id}`,
+    );
+  if (session.status !== "ready")
+    merge.blockers.push(
+      `${session.id} is ${session.status}, not ready to integrate again`,
+    );
+  return merge;
+}
+
 const safeName = (text: string) => text.replace(/[^A-Za-z0-9_-]+/g, "-");
 
 /**

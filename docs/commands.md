@@ -703,7 +703,10 @@ could lose, that merge is saved and aborted as above, the lock is removed, and
 the integration is redone from the ready commit. A newer recovery manifest the
 dead run wrote before saving the session is adopted when it is hash-linked to
 the recorded one and adds only merge or validation evidence. Anything else
-still stops for a manual check.
+still stops for a manual check. The same leftover merge with no lock left
+(the lock was already reclaimed) is saved and aborted by the next `integrate`
+before it merges again; any other leftover merge stops with the reason,
+changing nothing.
 
 Build-queue command entries left `running` by a dead owner are released the
 same way by the next queued command, once the owner's session record is

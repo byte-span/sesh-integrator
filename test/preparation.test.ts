@@ -77,6 +77,27 @@ describe("validation preparation inference", () => {
     expect(await detectValidationPreparation(repository)).toEqual([]);
   });
 
+  it("skips an empty package.json a killed build left behind", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "handoff-prepare-"));
+    await writeJson(join(repository, "package.json"), {
+      packageManager: "pnpm@10.14.0",
+    });
+    await writePackage(repository, "apps/hub", { next: "^16.0.0" });
+    await mkdir(join(repository, "apps/hub/.next-back-test/build"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(repository, "apps/hub/.next-back-test/build/package.json"),
+      "",
+    );
+
+    const preparations = await detectValidationPreparation(repository);
+
+    expect(preparations.map(({ command }) => command)).toEqual([
+      ["corepack", "pnpm", "exec", "next", "typegen"],
+    ]);
+  });
+
   it("skips Next.js versions that do not provide next typegen", async () => {
     const repository = await mkdtemp(join(tmpdir(), "handoff-prepare-"));
     await writeJson(join(repository, "package.json"), {
