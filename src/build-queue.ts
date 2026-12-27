@@ -600,7 +600,9 @@ export async function acquireBuildSlot(
         signal,
       );
       if ("orphans" in result && result.orphans) {
-        const outcome = await releaseFinishedOrphans(root, result.orphans);
+        const outcome = await releaseFinishedOrphans(root, result.orphans, {
+          ownSessionId: sessionId,
+        });
         if (outcome.released.length)
           process.stdout.write(outcome.released.join("\n") + "\n");
         if (outcome.kept.length)
@@ -918,6 +920,8 @@ export interface OrphanReleaseOptions {
   lane?: "heavy";
   /** Whether the entry's owner and every process it started are gone. */
   stopped?: (entry: QueueEntry) => Promise<boolean>;
+  /** BYT-511: the requesting session, whose own dead entries are released too. */
+  ownSessionId?: string;
 }
 
 /**
@@ -972,9 +976,16 @@ export async function releaseFinishedOrphans(
   for (const orphan of orphans) {
     if (ownerAlive(orphan)) continue;
     const owner = await describeLockOwner(orphan.sessionId);
+    // BYT-511: the requesting session's own earlier run died (a paused or
+    // powered-off machine); this run replaces it, so its entry is released
+    // like a finished session's once nothing it started still runs.
+    const own =
+      !!owner.session &&
+      options.ownSessionId !== undefined &&
+      orphan.sessionId === options.ownSessionId;
     // The queue is shared by every runtime home on this computer, so a
     // session with no record here may be another runtime's: it is kept.
-    if (!owner.session || !owner.finished) {
+    if (!owner.session || (!owner.finished && !own)) {
       outcome.kept.push({
         ...orphan,
         why: owner.session
@@ -1006,7 +1017,7 @@ export async function releaseFinishedOrphans(
     });
     if (removed)
       outcome.released.push(
-        `Released build queue ${dir === "heavy" ? "validation turn" : "entry"} ${orphan.id} (${plain(orphan.label)}; session ${plain(orphan.sessionId)}, ${owner.label}; dead pid ${orphan.pid}): its session is finished and no process it started is still running. Queue: ${root}`,
+        `Released build queue ${dir === "heavy" ? "validation turn" : "entry"} ${orphan.id} (${plain(orphan.label)}; session ${plain(orphan.sessionId)}, ${owner.label}; dead pid ${orphan.pid}): ${owner.finished ? "its session is finished" : "it was this session's own earlier run, which stopped,"} and no process it started is still running. Queue: ${root}`,
       );
   }
   return outcome;

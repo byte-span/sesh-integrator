@@ -303,6 +303,89 @@ it("BYT-249: a dead abandoned owner's clean merge is saved, aborted and its lock
   await releaseRepoLock(lock);
 });
 
+it("BYT-511: a ready session's own dead integrate merge is saved, aborted and its lock reclaimed", async () => {
+  const fixture = await interruptedRecovery();
+  await ownerRecord("ready", "session-a", {
+    repositoryId: "repo",
+    readyCommit: fixture.target,
+    integrationWorktreePath: fixture.worktree,
+  });
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const lock = await acquireRepoLock("repo", "session-a", 0, "/unused");
+  const text = printed(output);
+  expect(text).toContain(
+    `Aborted the unfinished merge of ${fixture.target} into ${fixture.head} in ${fixture.worktree}`,
+  );
+  expect(text).toContain(
+    `its own integration stopped mid-merge, so the merge is redone from ready commit ${fixture.target}`,
+  );
+  expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(process.pid);
+  expect(() =>
+    git(fixture.worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD"),
+  ).toThrow();
+  await releaseRepoLock(lock);
+});
+
+it("BYT-511: keeps a session's own dead lock over a merge that is not provably its own and safe", async () => {
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const cases: Array<{
+    conflict?: boolean;
+    extra: (fixture: { target: string; head: string }) => object;
+    pid?: number;
+    expected: string;
+  }> = [
+    {
+      // Another commit is being merged: not this session's integration.
+      extra: (fixture) => ({ readyCommit: fixture.head }),
+      expected: "not the session's ready commit",
+    },
+    {
+      // Conflicted files could hold edits that aborting would lose.
+      conflict: true,
+      extra: (fixture) => ({ readyCommit: fixture.target }),
+      expected: "it has unresolved files (shared.txt)",
+    },
+    {
+      // The conflict was handed off for resolution: resume owns it.
+      extra: (fixture) => ({
+        readyCommit: fixture.target,
+        awaitingConflictResolution: true,
+      }),
+      expected: "an unfinished Git merge exists",
+    },
+    {
+      // A live owner is never touched.
+      extra: (fixture) => ({ readyCommit: fixture.target }),
+      pid: process.ppid,
+      expected: "Timed out waiting for repository lock",
+    },
+  ];
+  for (const item of cases) {
+    const fixture = await interruptedRecovery(item.conflict);
+    if (item.pid) {
+      const record = JSON.parse(await fs.readFile(fixture.lockPath, "utf8"));
+      await fs.writeFile(
+        fixture.lockPath,
+        JSON.stringify({ ...record, pid: item.pid }),
+      );
+    }
+    await ownerRecord("ready", "session-a", {
+      repositoryId: "repo",
+      integrationWorktreePath: fixture.worktree,
+      ...item.extra(fixture),
+    });
+    await expect(
+      acquireRepoLock("repo", "session-a", 0, fixture.worktree),
+    ).rejects.toThrow(item.expected);
+    expect((await readLockMetadata(fixture.lockPath))?.pid).toBe(
+      item.pid ?? 99_999_999,
+    );
+    expect(git(fixture.worktree, "rev-parse", "MERGE_HEAD")).toBe(
+      fixture.target,
+    );
+  }
+});
+
 it("BYT-249: keeps a dead finished owner's merge that has conflicts or that an unfinished session may resume", async () => {
   const conflicted = await interruptedRecovery(true);
   await ownerRecord("abandoned");

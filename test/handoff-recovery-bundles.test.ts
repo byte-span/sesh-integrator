@@ -1,5 +1,6 @@
 // @slow-test (see docs/development.md, "Test tiers")
 // Recovery bundles: resuming failed sessions, legacy bundles and integrity.
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -312,6 +313,66 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(manifest.snapshots.map((item: any) => item.kind)).toContain(
       "merged-tree",
     );
+  });
+
+  it("BYT-511: redoes an integration whose own run died mid-merge, leaving a dead lock and a newer manifest", async () => {
+    const fixture = await createFixture();
+    const worktree = await addWorktree(fixture, "bundle-killed");
+    await runCliOk(fixture, worktree, ["begin", "--summary", "killed run"]);
+    commitFile(worktree, "killed.txt", "killed\n", "killed source");
+    const killed = join(fixture.root, "killed-once");
+    const locks = join(fixture.runtime, "locks");
+    // Validation runs after the merged-tree snapshot is written and before the
+    // session is saved: stop the integrator there, as a paused VM would.
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [
+          process.execPath,
+          "-e",
+          `const fs=require('fs'),p=require('path');const m=${JSON.stringify(killed)};` +
+            `if(!fs.existsSync(m)){fs.writeFileSync(m,'1');const d=${JSON.stringify(locks)};` +
+            `for(const f of fs.readdirSync(d))if(f.endsWith('.lock')){` +
+            `try{process.kill(JSON.parse(fs.readFileSync(p.join(d,f),'utf8')).pid,'SIGKILL')}catch{}}}`,
+        ],
+      ];
+    });
+    const died = await runCli(fixture, worktree, [
+      "integrate",
+      "--summary",
+      "killed run",
+    ]);
+    expect(died.code).not.toBe(0);
+    const [stopped] = await sessions(fixture);
+    expect(stopped.status).toBe("ready");
+    const integration = stopped.integrationWorktreePath;
+    expect(git(integration, "rev-parse", "MERGE_HEAD")).toBe(
+      stopped.readyCommit,
+    );
+    const raw = await readFile(
+      join(stopped.recoveryBundle.path, "manifest.json"),
+    );
+    // The run wrote a newer manifest than the session it never saved.
+    expect(createHash("sha256").update(raw).digest("hex")).not.toBe(
+      stopped.recoveryBundle.manifestHash,
+    );
+    expect(
+      JSON.parse(raw.toString()).snapshots.map((item: any) => item.kind),
+    ).toContain("merged-tree");
+
+    const retried = await runCliOk(fixture, worktree, [
+      "integrate",
+      "--summary",
+      "killed run",
+    ]);
+    expect(retried.stdout).toContain(
+      "its own integration stopped mid-merge, so the merge is redone from ready commit",
+    );
+    expect(retried.stdout).toMatch(
+      /saved as refs\/sesh-integrator\/stale-merges\//,
+    );
+    const [finished] = await sessions(fixture);
+    expect(finished.status).toBe("succeeded");
+    expect(git(fixture.repo, "show", "main:killed.txt")).toBe("killed");
   });
 
   it("refuses resume when failure injection corrupts a recovery manifest", async () => {

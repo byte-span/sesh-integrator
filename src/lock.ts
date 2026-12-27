@@ -164,6 +164,23 @@ export async function acquireRepoLock(
         announcedOwner = "";
         continue;
       }
+      if (owner.sessionId === sessionId && !options.staleMerge) {
+        // BYT-511: this session's own integrate died mid-merge (a paused or
+        // powered-off machine). Its record is still `ready`, so nothing was
+        // handed to anyone: the merge is saved, aborted and redone.
+        const own = await reclaimOwnInterruptedMergeLock(
+          lockPath,
+          owner,
+          ownerSession,
+          repositoryId,
+          integrationWorktree,
+        );
+        if (own) {
+          process.stdout.write(own.join("\n") + "\n");
+          announcedOwner = "";
+          continue;
+        }
+      }
       if (owner.sessionId === sessionId)
         throw new Error(
           `${stale}, but it was not removed: ${recovery.safe ? "its integration worktree is clean" : recovery.reason} in ${integrationWorktree}. Inspect ${integrationWorktree} and ${lockPath} manually.`,
@@ -376,6 +393,76 @@ export async function reclaimFinishedOwnerLock(
     savedMergeLine(integrationWorktree, saved!),
     ...extra,
     `${removed}: it left that merge behind and never comes back to finish it.`,
+  ];
+}
+
+/**
+ * BYT-511: reclaims this session's own dead lock when its integrate run died
+ * mid-merge. Applies only when the session record is still `ready` (the run
+ * never recorded a conflict or handed anything off) and its integration
+ * worktree holds an unfinished merge of exactly its ready commit. A merge with
+ * nothing that aborting could lose is saved (stale-merge.ts) and aborted under
+ * the reclaim lock, so integrate redoes it from the ready commit. Returns the
+ * report lines; undefined when this case does not apply. Throws, keeping the
+ * lock and merge, when the merge is not provably the session's own and safe.
+ */
+async function reclaimOwnInterruptedMergeLock(
+  lockPath: string,
+  owner: LockMetadata,
+  ownerSession: LockOwnerSession,
+  repositoryId: string,
+  integrationWorktree: string,
+): Promise<string[] | undefined> {
+  const session = ownerSession.session;
+  if (
+    !session ||
+    session.id !== owner.sessionId ||
+    session.status !== "ready" ||
+    session.awaitingConflictResolution
+  )
+    return undefined;
+  const worktree = session.integrationWorktreePath ?? integrationWorktree;
+  const recovery = await inspectStaleLock(worktree);
+  if (!recovery.merge) return undefined;
+  const merge = await inspectLeftoverMerge(worktree, session.id);
+  const blockers = [...merge.blockers];
+  if (session.repositoryId !== repositoryId)
+    blockers.push(
+      `the session belongs to repository ${session.repositoryId}, not ${repositoryId}`,
+    );
+  if (
+    !session.readyCommit ||
+    merge.mergeHeads.length !== 1 ||
+    merge.mergeHeads[0] !== session.readyCommit
+  )
+    blockers.push(
+      `MERGE_HEAD is ${merge.mergeHeads.join(", ") || "empty"}, not the session's ready commit ${session.readyCommit ?? "(none recorded)"}`,
+    );
+  if (
+    session.integrationWorktreeDetached &&
+    session.conflictIntegrationHead &&
+    session.conflictIntegrationHead !== merge.head
+  )
+    blockers.push(
+      `HEAD is ${merge.head}, not the recorded integration start ${session.conflictIntegrationHead}`,
+    );
+  const stale = `Stale lock for ${owner.sessionId} (${ownerSession.label}) has a dead PID ${owner.pid} on ${owner.hostname}`;
+  if (blockers.length)
+    throw new Error(
+      `${stale}, but it was not removed: an unfinished Git merge exists in ${worktree} and was kept, because ${blockers.join("; ")}. ` +
+        `Inspect ${worktree} and ${lockPath} manually.`,
+    );
+  let saved: SavedMerge | undefined;
+  await reclaimDeadLock(lockPath, owner, async () => {
+    saved = await saveAndAbortMerge(worktree, merge, {
+      sessionId: owner.sessionId,
+      pid: owner.pid,
+      lockPath,
+    });
+  });
+  return [
+    savedMergeLine(worktree, saved!),
+    `Removed stale lock ${lockPath} of ${owner.sessionId} (${ownerSession.label}; dead pid ${owner.pid} on ${owner.hostname}, since ${owner.acquiredAt}): its own integration stopped mid-merge, so the merge is redone from ready commit ${session.readyCommit}.`,
   ];
 }
 

@@ -695,12 +695,23 @@ An unfinished owner session, or a live owner process, is never touched: the
 error names `seshx resume --session <id>`, or `seshx abandon --session <id>
 --cancelled` when its task was cancelled.
 
+One exception: a session's own `integrate` that died mid-merge (a paused or
+powered-off machine). When the session asking holds the dead lock itself, is
+still `ready` with no conflict handed off, and its integration worktree holds
+an unfinished merge of exactly its ready commit with nothing that aborting
+could lose, that merge is saved and aborted as above, the lock is removed, and
+the integration is redone from the ready commit. A newer recovery manifest the
+dead run wrote before saving the session is adopted when it is hash-linked to
+the recorded one and adds only merge or validation evidence. Anything else
+still stops for a manual check.
+
 Build-queue command entries left `running` by a dead owner are released the
 same way by the next queued command, once the owner's session record is
-finished and no process it started still runs: none names it as parent or
-process group, and on Linux none works inside its directory. A session with no
-record in this runtime, or a process that may still run, keeps the entry and
-the `queue recover` instructions. Validation turns of dead owners were already
+finished, or is the session asking (its own earlier run), and no process it
+started still runs: none names it as parent or process group, and on Linux none
+works inside its directory. A session with no record in this runtime, or a
+process that may still run, keeps the entry and the `queue recover`
+instructions. Validation turns of dead owners were already
 released at the next turn.
 
 Each cleanup prints one line naming what was removed and where its backup is.
@@ -1501,7 +1512,7 @@ integration commit; divergence, staging-behind ambiguity, and unrecorded heads
 are refused. Checked-out targets use the same clean-worktree synchronization as
 normal promotion. It never merges, resets, deletes, fetches, or pushes.
 
-If a process dies, a same-host dead-PID lock is removed automatically only when the integration worktree is verifiably clean and has no merge in progress. Otherwise the lock and worktree are preserved with manual recovery guidance. A missing owner record or remote-host owner is treated conservatively.
+If a process dies, a same-host dead-PID lock is removed automatically only when the integration worktree is verifiably clean and has no merge in progress, or in the cases [stale locks and leftovers](#stale-locks-and-leftovers-of-finished-sessions) lists, including a session's own integrate that died mid-merge. Otherwise the lock and worktree are preserved with manual recovery guidance. A missing owner record or remote-host owner is treated conservatively.
 
 ### `restore-target`
 
