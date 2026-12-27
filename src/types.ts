@@ -429,6 +429,31 @@ export interface SessionAbandonment {
   restoredAt?: string;
 }
 
+/**
+ * BYT-512: a failed integration set aside by `seshx reopen`, which returned
+ * the session to `active` so new commits can fix it. Its evidence is kept.
+ */
+export interface SessionReopening {
+  reopenedAt: string;
+  /** User-supplied explanation; never a secret value. */
+  reason: string;
+  previousStatus: SessionStatus;
+  readyCommit: string;
+  readyAt?: string;
+  completionSummary?: string;
+  validationFailure?: ValidationFailureRecord;
+  latestError?: string;
+  /** The failed attempt's recovery bundle, archived. */
+  recoveryBundle?: RecoveryBundlePointer;
+  integrationWorktreePath?: string;
+  /**
+   * What reopening did to that worktree: `merge-aborted` (its merge of the
+   * ready commit), `removed` (a clean detached session-owned worktree),
+   * `unchanged` or `absent`.
+   */
+  integrationWorktree: "merge-aborted" | "removed" | "unchanged" | "absent";
+}
+
 export interface Session {
   coordinator?: CoordinatorIdentity;
   recoveryCoordinator?: CoordinatorIdentity;
@@ -462,6 +487,8 @@ export interface Session {
   abandonment?: SessionAbandonment;
   /** Earlier abandonments undone by `seshx restore`, oldest first. */
   abandonmentHistory?: SessionAbandonment[];
+  /** BYT-512: failed integrations `seshx reopen` set aside, oldest first. */
+  reopenings?: SessionReopening[];
   status: SessionStatus;
   repositoryPath: string;
   repositoryId: string;
