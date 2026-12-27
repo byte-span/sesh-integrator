@@ -9,7 +9,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { git, hasMergeInProgress, inspectGit, refCommit } from "./git.js";
 import { run } from "./process.js";
 import { runtimePaths, writeJsonAtomic } from "./runtime.js";
@@ -566,17 +566,59 @@ async function readVerifiedManifest(
       if (!prior.previousManifestHash) break;
       cursor = prior.previousManifestHash;
     }
+    if (!found)
+      throw new Error(`Recovery manifest hash mismatch for ${session.id}`);
     const local = [...manifest.snapshots]
       .reverse()
       .find((s) => s.kind === "local-target");
-    if (!found || !local?.localTarget)
+    if (local?.localTarget) {
+      session.localTargetRecovery = { ...local.localTarget };
+      session.recoveryPhase = "local_target";
+    } else if (
+      !(await onlyMergeEvidenceAppended(
+        join(history, `${session.recoveryBundle.manifestHash}.json`),
+        manifest,
+      ))
+    )
       throw new Error(`Recovery manifest hash mismatch for ${session.id}`);
-    session.localTargetRecovery = { ...local.localTarget };
-    session.recoveryPhase = "local_target";
     session.recoveryBundle.manifestHash = hash;
   }
   return manifest;
 }
+/**
+ * BYT-511: an integrate run that died after recording merge evidence (a
+ * merged-tree or conflict-index snapshot, or a validation outcome) but before
+ * saving the session leaves a newer, hash-linked manifest. That evidence only
+ * describes a merge the next run redoes from the ready commit, so it is
+ * adopted. Anything else recorded since (a staging commit, for example) may
+ * mean the run got further, and still stops for review.
+ */
+async function onlyMergeEvidenceAppended(
+  recordedPath: string,
+  manifest: RecoveryBundleManifest,
+): Promise<boolean> {
+  let recorded: RecoveryBundleManifest;
+  try {
+    const bytes = await readFile(recordedPath);
+    if (`${hashBytes(bytes)}.json` !== basename(recordedPath)) return false;
+    recorded = JSON.parse(bytes.toString()) as RecoveryBundleManifest;
+  } catch {
+    return false;
+  }
+  const kept = recorded.snapshots.length;
+  if (
+    manifest.snapshots.length <= kept ||
+    JSON.stringify(manifest.snapshots.slice(0, kept)) !==
+      JSON.stringify(recorded.snapshots)
+  )
+    return false;
+  return manifest.snapshots
+    .slice(kept)
+    .every((snapshot) =>
+      ["merged-tree", "conflict-index", "validation"].includes(snapshot.kind),
+    );
+}
+
 async function verifyManifest(session: Session): Promise<void> {
   await readVerifiedManifest(session);
 }
