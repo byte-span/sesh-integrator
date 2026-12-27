@@ -335,6 +335,48 @@ describe.sequential("sesh-integrator repository workflow", () => {
     expect(pending.validationFailure).toBeUndefined();
   });
 
+  it("BYT-511: integrate redoes its own ready commit's merge that an earlier run left uncommitted", async () => {
+    const fixture = await createFixture();
+    const worktree = await addWorktree(fixture, "own-leftover-merge");
+    await runCliOk(fixture, worktree, ["begin", "--summary", "own leftover"]);
+    commitFile(worktree, "own.txt", "own\n", "own leftover source");
+    const ready = git(worktree, "rev-parse", "HEAD");
+    const session = (await sessions(fixture))[0]!;
+    // The session's own isolated integration worktree, as a run stopped
+    // mid-merge leaves it: the ready commit merged, not committed. The shared
+    // worktree holds review state, so integration picks this one again.
+    const shared = join(fixture.runtime, "worktrees", session.repositoryId);
+    git(
+      fixture.repo,
+      "worktree",
+      "add",
+      "-b",
+      "sesh-integrator/integration",
+      shared,
+      "main",
+    );
+    await writeFile(join(shared, "review.txt"), "kept\n");
+    const own = join(
+      fixture.runtime,
+      "worktrees",
+      `${session.repositoryId}-${session.id}`,
+    );
+    git(fixture.repo, "worktree", "add", "--detach", own, "main");
+    git(own, "merge", "--no-ff", "--no-commit", ready);
+
+    const result = await runCliOk(fixture, worktree, [
+      "integrate",
+      "--summary",
+      "after a stopped run",
+    ]);
+
+    expect(result.stdout).toContain(
+      `Aborted the unfinished merge of ${ready} into`,
+    );
+    expect((await sessions(fixture))[0]!.status).toBe("succeeded");
+    expect(git(fixture.repo, "show", "main:own.txt")).toBe("own");
+  });
+
   it("refuses to remove a dead-owner lock over a dirty integration worktree", async () => {
     const fixture = await createFixture();
     const worktree = await addWorktree(fixture, "stale-lock");

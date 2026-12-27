@@ -22,6 +22,7 @@ interface PackageManifest {
   directory: string;
   scripts: Record<string, string>;
   dependencies: Map<string, string>;
+  packageManager?: string;
 }
 
 export interface InferredPreparation {
@@ -138,12 +139,32 @@ async function findPackageManifests(
     }
   };
   await visit(repositoryPath);
-  return await Promise.all(paths.sort().map(readManifest));
+  const manifests = await Promise.all(paths.sort().map(readManifest));
+  return manifests.filter((manifest) => manifest !== null);
 }
 
-async function readManifest(path: string): Promise<PackageManifest> {
-  const value: unknown = JSON.parse(await readFile(path, "utf8"));
-  if (!isRecord(value)) throw new Error(`Invalid package manifest: ${path}`);
+/**
+ * A package.json that is empty or not a JSON object (such as one a killed
+ * build left half-written in its output folder) is skipped with a note: it
+ * declares no framework to prepare, and a broken real manifest still fails
+ * the validation commands themselves, which name their own cause.
+ */
+async function readManifest(path: string): Promise<PackageManifest | null> {
+  let value: unknown;
+  try {
+    value = JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    process.stdout.write(
+      `Skipping unreadable package manifest for validation preparation: ${path} (${error instanceof Error ? error.message : String(error)})\n`,
+    );
+    return null;
+  }
+  if (!isRecord(value)) {
+    process.stdout.write(
+      `Skipping package manifest that is not a JSON object for validation preparation: ${path}\n`,
+    );
+    return null;
+  }
   const scripts = stringRecord(value.scripts);
   const dependencies = new Map<string, string>();
   for (const field of [
@@ -156,7 +177,15 @@ async function readManifest(path: string): Promise<PackageManifest> {
       dependencies.set(dependency, version);
     }
   }
-  return { path, directory: dirname(path), scripts, dependencies };
+  return {
+    path,
+    directory: dirname(path),
+    scripts,
+    dependencies,
+    ...(typeof value.packageManager === "string"
+      ? { packageManager: value.packageManager }
+      : {}),
+  };
 }
 
 async function detectPackageManager(
@@ -166,11 +195,8 @@ async function detectPackageManager(
   const rootManifest = manifests.find(
     (manifest) => manifest.directory === repositoryPath,
   );
-  const value: unknown = rootManifest
-    ? JSON.parse(await readFile(rootManifest.path, "utf8"))
-    : null;
-  if (isRecord(value) && typeof value.packageManager === "string") {
-    const declared = value.packageManager.split("@", 1)[0];
+  if (rootManifest?.packageManager !== undefined) {
+    const declared = rootManifest.packageManager.split("@", 1)[0];
     if (declared && ["pnpm", "yarn", "npm", "bun"].includes(declared)) {
       return declared;
     }
