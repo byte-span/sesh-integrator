@@ -51,6 +51,7 @@ import { sessionsCommand } from "./session-audit.js";
 import { configCommand } from "./config-apply.js";
 import { versionCommand } from "./version.js";
 import { abandonCommand, restoreCommand } from "./abandon.js";
+import { reopenCommand } from "./reopen.js";
 import { CodedError, policyCommand } from "./delivery-policy.js";
 import {
   divertStdout,
@@ -74,6 +75,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       command === "integrate" ||
       command === "resume" ||
       command === "catch-up" ||
+      command === "reopen" ||
       command === "restore-target") &&
       rawArgs.includes("--json"));
   // `--progress-json` streams progress events as JSON lines on stdout while
@@ -163,6 +165,7 @@ async function dispatch(
         "finish",
         "abandon",
         "restore",
+        "reopen",
         "catch-up",
         "restore-target",
       ].includes(command ?? "") ||
@@ -181,6 +184,7 @@ async function dispatch(
         "finish",
         "tasks",
         "catch-up",
+        "reopen",
       ].includes(command ?? "");
       // Abandon and restore change only the named session's record and may
       // run outside its repository, so they never scope by the cwd.
@@ -276,6 +280,11 @@ async function dispatch(
       case "restore":
         await restoreCommand(args);
         break;
+      case "reopen": {
+        const reopened = await reopenCommand(args);
+        if (json) document = sessionStatusDocument(reopened);
+        break;
+      }
       case "dashboard":
         if (args.length) await webDashboardCommand(args);
         else await dashboardCommand();
@@ -801,6 +810,7 @@ Usage:
   seshx catch-up [--check | --continue | --abort] [--sync-target] [--session <session-id>] [--json]
   seshx integrate --summary "..." --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: <action, destination, exact configuration names; no secret values>"]... [--session <session-id>] [--batch-with <session-id>]... [--retry "<what changed>"] [--json] [--progress-json]
   seshx resume [--session <session-id>] [--accept-staged-resolution] [--retry "<what changed>"] [--json] [--progress-json]
+  seshx reopen --session <session-id> --reason "<what will change>" [--json]
   seshx progress --session <session-id> [--json] [--tail [<lines>]] [--no-progress-seconds <n>]
   seshx adopt <branch | pull-request-url> --rollout <none|applied|automated|manual> [--follow-up "<TASK-ID>: ..."]... [--summary "..."] [--harness codex|claude|antigravity|grok] [--policy-file <path>] [--sync-target] [--retry "<what changed>"] [--json]
   seshx guidance cloud-sandbox

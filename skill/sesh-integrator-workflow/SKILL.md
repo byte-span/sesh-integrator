@@ -347,7 +347,10 @@ Before saying the task is complete:
    Every integration validation failure is recorded as `validation_pending`;
    it is resumable by the same command after evidence review and does not
    require reclassifying it as `needs_review`. Resuming the same failed tree
-   needs `--retry`, as in step 6.
+   needs `--retry`, as in step 6. Resume retries only the preserved ready
+   commit: when the session's own code must change, run
+   `seshx reopen --session <session-id> --reason "<what will change>"`, then
+   commit the fix, validate and integrate as usual.
    Resume treats the durable recovery bundle as authoritative and reconstructs
    a fresh, hash-verified recovery worktree. Do not move, edit, or delete files
    under `~/.sesh-integrator/recovery-bundles/` or refs under

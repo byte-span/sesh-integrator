@@ -70,6 +70,14 @@ export function sessionStatusDocument(
         firstError: rerun.firstError ?? null,
         passedAt: rerun.passedAt,
       })),
+      // BYT-512: failed integrations `reopen` set aside, oldest first.
+      reopenings: (session.reopenings ?? []).map((item) => ({
+        reopenedAt: item.reopenedAt,
+        reason: item.reason,
+        previousStatus: item.previousStatus,
+        readyCommit: item.readyCommit,
+        integrationWorktree: item.integrationWorktree,
+      })),
       rolloutDisposition: session.rolloutDisposition ?? null,
       rolloutFollowUps: [...(session.rolloutFollowUps ?? [])],
       integrationBatch: session.integrationBatch
