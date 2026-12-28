@@ -2872,10 +2872,13 @@ async function completePullRequestPromotion(
 ): Promise<void> {
   session.recoveryPhase = "pull_request";
   await writeSession(session);
+  const { lockWaitSeconds } = await readConfig();
   const pullRequestUrl = await measurePhase("pull_request", async () =>
-    promoteByPullRequest(repository, session, async (remoteCommit) =>
-      recoverMovedRemoteTarget(repository, session, remoteCommit),
-    ),
+    promoteByPullRequest(repository, session, {
+      turnWaitMs: lockWaitSeconds * 1000,
+      replay: async (remoteCommit) =>
+        recoverMovedRemoteTarget(repository, session, remoteCommit),
+    }),
   );
   if (pullRequestUrl) {
     session.pullRequestUrl = pullRequestUrl;

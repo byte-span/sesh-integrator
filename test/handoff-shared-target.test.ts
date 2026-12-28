@@ -500,11 +500,36 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     );
   });
 
-  it("stops after bounded retries when the shared remote keeps moving", async () => {
+  it("stops after bounded retries when the shared remote keeps moving, then catches up and lands on resume", async () => {
     const fixture = await createFixture();
     const remote = await configureSharedTargetPromotion(fixture);
     const fake = await createFakeGh(fixture);
     const moving = await createMovingGit(fixture, remote, fake.env);
+    // Logs each validated tree's remote movements and the turn held meanwhile.
+    const validationLog = join(fixture.root, "moving-validation.log");
+    const validator = join(fixture.root, "moving-validator.cjs");
+    const turnRef = "refs/sesh-integrator/turns/dev";
+    await writeFile(
+      validator,
+      `const fs = require("fs");
+const { spawnSync } = require("child_process");
+const turn = spawnSync("git", ["log", "-1", "--format=%b", ${JSON.stringify(turnRef)}], { cwd: ${JSON.stringify(remote)}, encoding: "utf8" });
+fs.appendFileSync(${JSON.stringify(validationLog)}, JSON.stringify({
+  movements: fs.readdirSync(".").filter((name) => name.startsWith("movement-")).length,
+  turn: turn.status === 0 ? JSON.parse(turn.stdout) : null,
+}) + "\\n");
+`,
+    );
+    await updateConfig(fixture, (config) => {
+      config.repositories[0].integrationValidationCommands = [
+        [process.execPath, validator],
+      ];
+    });
+    const validations = async () =>
+      (await readFile(validationLog, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
     await runCliOkWithEnv(
       fixture,
       fixture.repo,
@@ -526,6 +551,41 @@ if (!fs.existsSync(${JSON.stringify(marker)})) {
     expect(await readFile(fake.log, "utf8")).toContain("auth status");
     expect(pending.latestError).toContain(
       "kept moving after 3 validated recovery attempts",
+    );
+    const held = { version: 1, session: pending.id, held: true };
+    const released = { ...held, held: false };
+    expect(await validations()).toEqual([
+      { movements: 0, turn: null },
+      { movements: 1, turn: held },
+      { movements: 2, turn: held },
+      { movements: 3, turn: held },
+    ]);
+    const turn = () =>
+      JSON.parse(git(remote, "log", "-1", "--format=%b", turnRef));
+    expect(turn()).toEqual(released);
+
+    // BYT-552: the remote moves once more during the resume, then settles.
+    const resumed = await runCli(fixture, fixture.repo, ["resume"], {
+      ...moving.env,
+      FAKE_MOVING_LIMIT: "5",
+    });
+
+    expect(resumed.code, resumed.stderr).toBe(0);
+    const completed = (await sessions(fixture))[0]!;
+    expect(completed.status).toBe("succeeded");
+    expect((await validations()).slice(4)).toEqual([
+      { movements: 5, turn: held },
+    ]);
+    expect(turn()).toEqual(released);
+    const landed = git(remote, "rev-parse", "refs/heads/dev");
+    expect(landed).toBe(completed.promotedCommit);
+    // Every competing commit is still there: nothing was forced.
+    const files = git(remote, "ls-tree", "--name-only", landed).split("\n");
+    expect(files).toEqual(
+      expect.arrayContaining([
+        "local.txt",
+        ...[1, 2, 3, 4, 5].map((count) => `movement-${count}.txt`),
+      ]),
     );
   });
 

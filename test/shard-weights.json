@@ -128,6 +128,7 @@
   "test/status-capabilities.test.ts": 1,
   "test/target-move-reuse.part2.test.ts": 9,
   "test/target-move-reuse.test.ts": 9,
+  "test/target-turn.test.ts": 8,
   "test/tasks.test.ts": 6,
   "test/test-load.test.ts": 1,
   "test/test-parts.test.ts": 1,

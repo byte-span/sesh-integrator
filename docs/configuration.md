@@ -449,11 +449,30 @@ In shared-target mode, a non-fast-forward push caused by an advanced remote
 target is recovered automatically. The tool fetches the exact remote target,
 merges it into the validated staging integration, runs full integration
 validation again, retries the normal push, and only then moves the local target
-to the rebuilt commit and runs post-integration checks there. Recovery is
-limited to three attempts. Conflicts are preserved for `seshx resume`;
+to the rebuilt commit and runs post-integration checks there. One run makes at
+most three such attempts. Conflicts are preserved for `seshx resume`;
 validation failures, ambiguous ancestry, and continued remote movement stop
-safely. The fetched commit and attempt count are persisted so interrupted
-recovery is resumable.
+safely. The fetched commit is persisted so interrupted recovery is resumable.
+A session whose attempts ran out keeps its validated work: each `seshx resume`
+catches up with the newest remote target, revalidates and pushes again, with
+three new attempts. `remoteRecoveryAttempts` counts them over the whole session.
+
+#### Taking turns on a shared target
+
+Deliveries from several machines to one target take turns, so a slow validation
+does not lose every race. After its first rejected push a delivery takes the
+turn, and other deliveries wait before they push until it has landed or stopped.
+
+- The turn is the remote ref `refs/sesh-integrator/turns/<target>`. It is not a
+  branch, it only moves by normal fast-forward pushes, and its commits hold the
+  session ID and no new files. Repository pre-push hooks run for it too.
+- One run waits at most `lockWaitSeconds` in total for other deliveries, then
+  continues without waiting. It holds the repository lock meanwhile.
+- The holder renews its turn every minute. A turn not renewed for five minutes,
+  as after a crash, is released by the next delivery that waits for it.
+- People, other tools and older coordinators do not wait for turns; the attempts
+  above cover them. If the remote refuses the ref, the tool warns and continues
+  without turns.
 
 The local target never holds unpushed replay work. When the first push is
 rejected, the target (and the staging branch, when it holds the same commit) is
@@ -511,7 +530,7 @@ for the failure), the replay is rebuilt on the newer target in a new `remote-*`
 worktree and fully validated, then promotion continues. The failed merge stays
 untouched in its worktree, the refresh is recorded in the session's
 `remoteRecoveryRefreshHistory`, the output names both commits, and it does not
-count toward the three recovery attempts. A target that does not descend from
+count toward the run's three recovery attempts. A target that does not descend from
 the replayed commit, or a rebuilt merge that conflicts, stops with
 `needs_review` naming both commits; resolve and stage a conflict in the new
 worktree, then resume.
