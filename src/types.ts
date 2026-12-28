@@ -539,6 +539,10 @@ export interface Session {
    */
   remoteRecoveryWorktree?: string;
   remoteRecoveryBaseline?: string;
+  /**
+   * Automatic replays on a moved remote target over the whole session. A
+   * record only: each run has its own limit, so resume can try again.
+   */
   remoteRecoveryAttempts?: number;
   /**
    * Failed remote replays rebuilt on a newer remote target by resume, oldest
