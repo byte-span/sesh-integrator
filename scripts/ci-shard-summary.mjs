@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CI only: summarize one Windows test shard from its Vitest JSON report, so
+// CI only: summarize one test shard from its Vitest JSON report, so
 // the shard totals can be added up against the full suite's test count.
 // Usage: node scripts/ci-shard-summary.mjs <report.json> <shard> <count>
 // Prints one line, and writes it with the shard's file list to

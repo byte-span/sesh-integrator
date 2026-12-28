@@ -13,9 +13,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect } from "vitest";
 import type { Session } from "../src/types.js";
 import { spawnOutput } from "./fake-program.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 // Each test runs several complete adopt lifecycles through the CLI.
 const roots: string[] = [];

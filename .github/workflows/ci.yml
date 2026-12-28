@@ -4,12 +4,17 @@ name: CI
 # Every pull request runs the suite on Linux, macOS and Windows before merge: machines no longer run it
 # when they install sesh-integrator (owner's decision 2026-12-02). Standard runners are free in this
 # public repository.
+#
+# A pull request finishes in under 5 minutes (BYT-519): the full suite is split into shards balanced
+# by measured file time (test/shard-sequencer.ts), and format, types and performance budgets run in
+# their own job. Every shard of every system runs every time, so each file still runs on each system.
+# Pull requests start 18 jobs, 5 of them on macOS, within GitHub's concurrent-job limits.
 on:
   pull_request:
     branches: [dev, main]
   # Run the full Node.js compatibility matrix weekly and manually before releases.
   schedule:
-    - cron: '23 4 * * 1'
+    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -19,17 +24,107 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # Every CI run tests every file; scripts/test-tiers.mjs also picks the full tier in GitHub Actions.
+  SESH_TEST_TIER: full
+
 jobs:
-  validate:
-    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+  checks:
+    name: Format, types, build and performance budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm from package.json
+        uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: pnpm format:check
+
+      - name: Check types
+        run: pnpm typecheck
+
+      # Builds dist first.
+      - name: Check performance budgets
+        run: pnpm benchmark:check
+
+  # Linux and macOS: four shards each. macOS runners have 3 CPUs; one worker per CPU keeps a shard
+  # under 5 minutes, as most of a test's time is spent waiting on the Git processes it starts.
+  unix:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }} / shard ${{ matrix.shard }} of 4
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # PRs test every system with Node 22 and retain the Linux/Node 22 performance-budget check.
-        # Windows runs in the sharded windows job below.
         os: [ubuntu-latest, macos-latest]
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24]') }}
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm from package.json
+        uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare macOS benchmark diagnostics
+        if: runner.os == 'macOS'
+        run: mkdir -p "$RUNNER_TEMP/sesh-benchmark-diagnostics"
+
+      # The pretest script builds dist before Vitest starts.
+      - name: Build and test
+        env:
+          SESH_VITEST_MAX_WORKERS: ${{ runner.os == 'macOS' && '3' || '' }}
+          SESH_INTEGRATOR_BENCHMARK_DIAGNOSTICS_DIR: ${{ runner.os == 'macOS' && format('{0}/sesh-benchmark-diagnostics', runner.temp) || '' }}
+        run: pnpm test -- --shard=${{ matrix.shard }}/4 --reporter=default --reporter=github-actions --reporter=json "--outputFile.json=$RUNNER_TEMP/vitest-shard.json"
+
+      - name: Summarize shard
+        if: always()
+        run: node scripts/ci-shard-summary.mjs "$RUNNER_TEMP/vitest-shard.json" ${{ matrix.shard }} 4
+
+      - name: Upload macOS benchmark diagnostics
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: benchmark-diagnostics-test-node-${{ matrix.node }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/sesh-benchmark-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Three separate macOS benchmark runs, traced, beside the test shards.
+  macos-benchmark:
+    name: macos-latest / Node ${{ matrix.node }} / benchmark cleanup
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
         node: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24]') }}
     steps:
       - name: Check out source
@@ -50,32 +145,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Check formatting
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
-        run: pnpm format:check
+      - name: Build
+        run: pnpm build
 
-      - name: Check types
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
-        run: pnpm typecheck
-
-      - name: Prepare macOS benchmark diagnostics
-        if: runner.os == 'macOS'
-        run: mkdir -p "$RUNNER_TEMP/sesh-benchmark-diagnostics"
-
-      # The pretest script builds dist before Vitest starts. One worker per
-      # test command comes from the 4-CPU build queue budget.
-      - name: Build and test
-        env:
-          SESH_INTEGRATOR_BENCHMARK_DIAGNOSTICS_DIR: ${{ runner.os == 'macOS' && format('{0}/sesh-benchmark-diagnostics', runner.temp) || '' }}
-        run: pnpm test
-
-      - name: Check performance budgets
-        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
-        run: pnpm benchmark:check
-
-      # Run even after test failures. Trace only disposable benchmark Git commands.
+      # Trace only disposable benchmark Git commands.
       - name: Diagnose macOS benchmark cleanup
-        if: always() && runner.os == 'macOS'
         env:
           SESH_INTEGRATOR_BENCHMARK_DIAGNOSTICS_DIR: ${{ runner.temp }}/sesh-benchmark-diagnostics
           GIT_TRACE2_EVENT: ${{ runner.temp }}/sesh-benchmark-diagnostics/git-trace.jsonl
@@ -100,29 +174,29 @@ jobs:
           exit "$result"
 
       - name: Upload macOS benchmark diagnostics
-        if: always() && runner.os == 'macOS'
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: benchmark-diagnostics-${{ matrix.os }}-node-${{ matrix.node }}
+          name: benchmark-diagnostics-macos-latest-node-${{ matrix.node }}
           path: ${{ runner.temp }}/sesh-benchmark-diagnostics/
           if-no-files-found: warn
           retention-days: 7
 
   # Git-heavy tests start hundreds of processes, which Windows makes several
   # times slower: one job took 35 to 60 minutes (BYT-401). This job splits the
-  # suite into six shards balanced by measured file time
+  # suite into eight shards balanced by measured file time
   # (test/shard-sequencer.ts), and runs them from a Dev Drive with Defender's
   # real-time scanning off. Both changes apply only to the disposable hosted
   # runner VM, which is deleted after the job.
   windows:
-    name: windows-latest / Node ${{ matrix.node }} / shard ${{ matrix.shard }} of 6
+    name: windows-latest / Node ${{ matrix.node }} / shard ${{ matrix.shard }} of 8
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         node: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24]') }}
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       # A Dev Drive (ReFS, with antivirus filters kept off it) holds the
       # checkout, pnpm store and temp folder. On a self-hosted runner this step
@@ -201,10 +275,10 @@ jobs:
       - name: Build and test
         working-directory: ${{ env.CI_WORK }}
         env:
-          SESH_VITEST_MAX_WORKERS: '3'
-        run: pnpm test -- --shard=${{ matrix.shard }}/6 --reporter=json "--outputFile.json=$env:RUNNER_TEMP\vitest-shard.json"
+          SESH_VITEST_MAX_WORKERS: "3"
+        run: pnpm test -- --shard=${{ matrix.shard }}/8 --reporter=json "--outputFile.json=$env:RUNNER_TEMP\vitest-shard.json"
 
       - name: Summarize shard
         if: always()
         working-directory: ${{ env.CI_WORK }}
-        run: node scripts/ci-shard-summary.mjs "$env:RUNNER_TEMP\vitest-shard.json" ${{ matrix.shard }} 6
+        run: node scripts/ci-shard-summary.mjs "$env:RUNNER_TEMP\vitest-shard.json" ${{ matrix.shard }} 8

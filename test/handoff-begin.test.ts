@@ -3,7 +3,7 @@
 // Begin: automatic task branches and managed source worktrees.
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import {
   commitFile,
   createFixture,
@@ -14,6 +14,9 @@ import {
   sessions,
   updateConfig,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 afterEach(removeTemporaryRoots);
 

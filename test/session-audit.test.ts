@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect } from "vitest";
 import {
   idleDays,
   lastActivity,
@@ -22,7 +22,9 @@ import {
 } from "../src/session-audit.js";
 import type { Session } from "../src/types.js";
 import { spawnOutput } from "./fake-program.js";
+import { testParts } from "./test-parts.js";
 
+const it = testParts(2);
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(

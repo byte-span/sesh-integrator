@@ -109,7 +109,7 @@ it("adds the core slow tests for shared or unmapped changes", () => {
   });
 });
 
-it("runs the full suite for unknown changes, in CI and on request", () => {
+it("runs the full suite for unknown changes, in GitHub Actions and on request", () => {
   const root = layout(REPOSITORY);
   const reason = (changed, { argv = [], env = {} } = {}) => {
     const plan = planRun(argv, env, { root, changed });
@@ -118,11 +118,15 @@ it("runs the full suite for unknown changes, in CI and on request", () => {
 
   expect(reason(["src/handoff.ts"], { argv: ["--full"] })).toBe("requested");
   expect(reason([])).toBe("no changes were found against the base");
-  expect(reason(["README.md"], { env: { CI: "true" } })).toBe(
-    "CI runs every test",
-  );
   expect(
-    reason(["README.md"], { env: { CI: "true", SESH_TEST_TIER: "fast" } }),
+    reason(["README.md"], { env: { CI: "true", GITHUB_ACTIONS: "true" } }),
+  ).toBe("GitHub Actions runs every test");
+  // Agent workers set CI=1 for every command; delivery validation stays tiered.
+  expect(reason(["README.md"], { env: { CI: "1" } })).toBe("fast");
+  expect(
+    reason(["README.md"], {
+      env: { GITHUB_ACTIONS: "true", SESH_TEST_TIER: "fast" },
+    }),
   ).toBe("fast");
   expect(reason(["README.md"], { argv: ["--full"] })).toBe("requested");
   expect(reason(["README.md"], { env: { SESH_TEST_TIER: "full" } })).toBe(

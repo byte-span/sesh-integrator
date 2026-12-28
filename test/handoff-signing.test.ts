@@ -3,7 +3,7 @@
 // Signed source and integration commits, and the controlled commit command.
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { withGpgProgram } from "../src/handoff.js";
 import { writeExitProgram } from "./fake-program.js";
 import {
@@ -18,6 +18,9 @@ import {
   sessions,
   updateConfig,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 afterEach(removeTemporaryRoots);
 

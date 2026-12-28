@@ -13,13 +13,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import {
   parseDeliveryPolicy,
   repositoryFromRemoteUrl,
 } from "../src/delivery-policy.js";
 import type { Session } from "../src/types.js";
+import { testParts } from "./test-parts.js";
 
+const it = testParts(2);
 const cli = join(process.cwd(), "dist", "cli.js");
 const roots: string[] = [];
 const SLUG_URL = "https://github.com/Acme/Widget.git";
