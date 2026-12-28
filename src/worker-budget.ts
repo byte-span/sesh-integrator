@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import {
   availableParallelism,
@@ -139,9 +140,47 @@ export async function measureMachineLoad(
 ): Promise<MachineLoad> {
   return {
     freeCpus: await freeCpus(cpus, platform),
-    freeMemoryBytes: freemem(),
+    freeMemoryBytes: availableMemoryBytes(platform),
     otherRunning: await otherRunningCommands(cwd),
   };
+}
+
+/**
+ * Memory the OS can give new processes. On macOS `freemem()` counts only
+ * never-used pages, often 1 to 2 GB on a 16 GB machine with plenty to spare,
+ * which held every test run to the 2-worker floor and made a full suite take
+ * over 20 minutes (BYT-519). There, count the inactive and speculative pages
+ * the kernel reclaims on demand too, as Activity Monitor does.
+ */
+export function availableMemoryBytes(
+  platform: NodeJS.Platform = process.platform,
+): number {
+  if (platform === "darwin") {
+    const result = spawnSync("vm_stat", [], {
+      encoding: "utf8",
+      timeout: 2_000,
+      windowsHide: true,
+    });
+    const reclaimable =
+      result.status === 0 ? parseVmStat(result.stdout) : undefined;
+    if (reclaimable !== undefined) return Math.max(reclaimable, freemem());
+  }
+  return freemem();
+}
+
+/** Free, inactive and speculative bytes from macOS `vm_stat` output. */
+export function parseVmStat(output: string): number | undefined {
+  const pageSize = /page size of (\d+) bytes/.exec(output)?.[1];
+  if (!pageSize) return undefined;
+  let pages = 0;
+  for (const name of ["free", "inactive", "speculative"]) {
+    const count = new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(
+      output,
+    )?.[1];
+    if (count === undefined) return undefined;
+    pages += Number(count);
+  }
+  return pages * Number(pageSize);
 }
 
 async function freeCpus(

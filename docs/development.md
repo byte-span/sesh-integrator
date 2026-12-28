@@ -338,11 +338,12 @@ fewer workers; set `SESH_VITEST_MAX_WORKERS` to override the count
 ### Test tiers
 
 `pnpm test` picks a tier from the files a change touches, so delivery
-validation stays under 2 minutes (BYT-364). No test leaves the suite: the fast
-and core tiers only defer slow files to CI, which runs every file on every
-pull request.
+validation stays under 2 minutes, on macOS too (BYT-364, BYT-519). No test
+leaves the suite: the fast and core tiers only defer slow files to GitHub
+Actions, which runs every file on every pull request, including the `dev` to
+`main` PR before a release.
 
-- **Fast tier**, the default outside CI: every quick test file, plus each slow
+- **Fast tier**, the default outside GitHub Actions: every quick test file, plus each slow
   file related to a changed path. About 20 s on a 12-CPU Linux worker.
 - **Core tier**: the fast tier plus the core slow files (`CORE_SLOW_TESTS` in
   `scripts/test-tiers.mjs`), which drive the main lifecycle end to end. About
@@ -374,13 +375,19 @@ or `Test tier: core (src/lock.ts is locking code; 37 quick files, 9 core slow fi
 
 #### When the full suite runs
 
-- In CI (`CI` is set), so every pull request to `dev` or `main` runs it on
-  Linux, macOS and Windows, including the shared `dev` to `main` PR after merges.
-  Windows splits it into six parallel jobs with `--shard=<i>/6`, run from a
-  Dev Drive with Defender's real-time scanning off on the hosted runner.
-  Shards are balanced by the seconds per file in `test/shard-weights.json`
-  (`test/shard-sequencer.ts`); a file missing from it counts as a typical quick
-  or slow file. Each shard's job summary lists its files and test counts.
+- In GitHub Actions (`GITHUB_ACTIONS=true`; the workflow also sets
+  `SESH_TEST_TIER=full`), so every pull request to `dev` or `main` runs it on
+  Linux, macOS and Windows, including the shared `dev` to `main` PR after
+  merges. A bare `CI=1` does not pick the full tier: agent workers set it for
+  every command they start, so delivery validation stays tiered.
+  The suite runs in parallel jobs with `--shard=<i>/<n>`: four on Linux, four
+  on macOS (one worker per CPU) and eight on Windows, run from a Dev Drive with
+  Defender's real-time scanning off on the hosted runner. Format, types and
+  performance budgets run in their own job, so a pull request finishes in
+  under 5 minutes. Shards are balanced by the seconds per file in
+  `test/shard-weights.json` (`test/shard-sequencer.ts`); a file missing from
+  it counts as a typical quick or slow file. Each shard's job summary lists its
+  files and test counts.
 
 To refresh the shard weights after tests grow or move, run the full suite with
 `pnpm build && CI=1 pnpm exec vitest run --reporter=json --outputFile=report.json`
@@ -417,10 +424,20 @@ The repository workflow suite is split by scenario into `test/handoff*.test.ts`
 files so Vitest runs them in parallel; their shared fixtures live in
 `test/handoff-fixture.ts`.
 
+Vitest runs the tests of one file one after another, so a heavy file is also
+split in parts that run in parallel, keeping every file under about 40 s on
+macOS (BYT-519). A split file takes its `it` from `testParts(<count>)` in
+`test/test-parts.ts` and is part 1; each `test/<name>.part<n>.test.ts` runs
+part n. Tests go to parts in turn, so each runs in exactly one. When a split
+file grows, raise its count and add the part file;
+`test/test-parts.test.ts` fails when a part file is missing. A part counts as
+its file for test selection and the core tier. Run every part with
+`pnpm test test/<name>`; naming `test/<name>.test.ts` alone runs part 1 only.
+
 #### Settings
 
 - `SESH_TEST_TIER=fast`, `full` or `auto` (default): `fast` selects tests even
-  in CI; `full` runs every test.
+  in GitHub Actions; `full` runs every test.
 - `SESH_TEST_BASE=<ref>`: compare with this ref. By default the base is the
   nearest of `dev`, `main`, `origin/dev`, `origin/main` and the upstream branch.
   Uncommitted and untracked files count as changed.

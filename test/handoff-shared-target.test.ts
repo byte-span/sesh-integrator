@@ -4,7 +4,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import {
   advanceRemote,
   commitFile,
@@ -22,6 +22,9 @@ import {
   sessions,
   updateConfig,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(4);
 
 afterEach(removeTemporaryRoots);
 

@@ -3,7 +3,7 @@
 // Target promotion: checked-out and dirty targets, and post-integration checks.
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import {
   addWorktree,
   commitFile,
@@ -15,6 +15,9 @@ import {
   sessions,
   updateConfig,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 afterEach(removeTemporaryRoots);
 

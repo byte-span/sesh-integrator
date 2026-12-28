@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import {
   AbandonRefusal,
   abandonSession,
@@ -44,7 +44,9 @@ import {
 import { classifySession, type SessionAudit } from "../src/session-audit.js";
 import { currentTask, editTasks } from "../src/tasks.js";
 import type { Session } from "../src/types.js";
+import { testParts } from "./test-parts.js";
 
+const it = testParts(4);
 const roots: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();

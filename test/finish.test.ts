@@ -11,11 +11,13 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { writeSession, readSession } from "../src/runtime.js";
 import type { Session } from "../src/types.js";
 import { spawnOutput } from "./fake-program.js";
+import { testParts } from "./test-parts.js";
 
+const it = testParts(2);
 const roots: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();

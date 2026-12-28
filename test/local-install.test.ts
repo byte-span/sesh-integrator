@@ -16,8 +16,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect } from "vitest";
 import { aliasTarget } from "../scripts/cli-aliases.mjs";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(6);
 
 const roots: string[] = [];
 afterEach(async () => {

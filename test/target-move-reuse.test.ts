@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { recordValidationCache } from "../src/cache.js";
 import { commandFingerprint } from "../src/process.js";
 import {
@@ -20,6 +20,9 @@ import {
   treeDifference,
 } from "../src/target-move-reuse.js";
 import type { Command, RepositoryConfig, Session } from "../src/types.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 interface Fixture {
   root: string;

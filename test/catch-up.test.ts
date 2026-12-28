@@ -6,7 +6,7 @@
 // full on the merged code.
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import {
   addWorktree,
   commitFile,
@@ -19,6 +19,9 @@ import {
   updateConfig,
   type Fixture,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 afterEach(removeTemporaryRoots);
 

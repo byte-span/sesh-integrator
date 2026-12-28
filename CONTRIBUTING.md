@@ -27,9 +27,10 @@ pnpm benchmark:check
 
 `pnpm test` builds the CLI first. The standard suite uses disposable Git
 repositories and fake harness executables; provider credentials are not needed.
-Outside CI, `pnpm test` runs the fast tier: quick tests plus the slow tests
-related to your change. Risky or unmapped changes, and CI, run every test;
-`pnpm test:full` runs every test too. See
+Outside GitHub Actions, `pnpm test` runs the fast tier: quick tests plus the
+slow tests related to your change. Shared or unmapped changes add the core
+lifecycle tests. GitHub Actions runs every test on every pull request, split
+into shards; `pnpm test:full` runs every test too. See
 [test tiers](docs/development.md#test-tiers).
 Run focused tests while developing, then the checks above before submitting.
 Real signing checks are optional and documented in the README.
