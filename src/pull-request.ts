@@ -2,6 +2,7 @@ import { assertDeliversOnlyOwnWork } from "./delivery-scope.js";
 import { fetchRemoteBranchTip, remoteTipSource } from "./git.js";
 import { run } from "./process.js";
 import { targetBranch } from "./promotion.js";
+import { TargetTurn } from "./target-turn.js";
 import type { RepositoryConfig, Session } from "./types.js";
 
 export interface PullRequestPromotion {
@@ -34,10 +35,23 @@ export function pullRequestPromotion(
   };
 }
 
+export interface SharedTargetRecovery {
+  /** Replays the validated commit on the moved target and revalidates it. */
+  replay: (remoteCommit: string) => Promise<void>;
+  /** Longest total time to wait for other deliveries' turns. */
+  turnWaitMs: number;
+}
+
+/**
+ * Replays one run makes for a remote target that keeps moving. The limit is
+ * per run, never per session, so a resume can always catch up (BYT-552).
+ */
+const MAX_REMOTE_REPLAYS = 3;
+
 export async function promoteByPullRequest(
   repository: RepositoryConfig,
   session: Session,
-  recoverSharedTarget?: (remoteCommit: string) => Promise<void>,
+  recovery: SharedTargetRecovery,
 ): Promise<string | undefined> {
   const promotion = pullRequestPromotion(repository);
   if (!promotion) return undefined;
@@ -45,7 +59,7 @@ export async function promoteByPullRequest(
     promotion.mode === "session-branch"
       ? session.branch
       : targetBranch(repository);
-  let headCommit =
+  const headCommit =
     promotion.mode === "session-branch"
       ? session.readyCommit
       : // A validated replay is pushed before the local target moves to it.
@@ -122,85 +136,27 @@ export async function promoteByPullRequest(
     return undefined;
   }
 
-  const retryLimit = 3;
-  for (;;) {
-    if (promotion.mode === "shared-target")
-      await assertDeliversOnlyOwnWork({
-        cwd: repository.path,
-        session,
-        tip: headCommit,
-        onTarget: [
-          remoteBase,
-          session.targetCommitBeforeIntegration,
-          session.remoteRecoveryCommit,
-          session.remoteRecoveryBaseline,
-        ],
-        action: `push to ${promotion.remote}/${head}`,
-      });
-    const pushed = await run(
-      "git",
-      ["push", promotion.remote, `${headCommit}:refs/heads/${head}`],
-      { cwd: repository.path },
-    );
-    if (pushed.code === 0) break;
-    const detail = (pushed.stderr || pushed.stdout).trim();
-    if (promotion.mode !== "shared-target" || !recoverSharedTarget) {
-      throw new Error(
-        `Could not push ${head} to ${promotion.remote}${detail ? `: ${detail}` : ""}`,
-      );
-    }
-    const attempts = session.remoteRecoveryAttempts ?? 0;
-    if (attempts >= retryLimit) {
-      throw new Error(
-        `Remote ${promotion.remote}/${head} kept moving after ${retryLimit} validated recovery attempts; refusing further automatic retries${detail ? `: ${detail}` : ""}`,
-      );
-    }
-    const fetched = await fetchRemoteBranchTip(
+  if (promotion.mode === "shared-target") {
+    await pushSharedTarget({
+      repository,
+      session,
+      remote: promotion.remote,
+      branch: head,
+      remoteBase,
+      headCommit,
+      recovery,
+    });
+  } else {
+    const failure = await pushCommit(
       repository.path,
       promotion.remote,
       head,
+      headCommit,
     );
-    if (!fetched.ok) {
+    if (failure !== undefined)
       throw new Error(
-        `Could not fetch moved remote target ${promotion.remote}/${head}: ${fetched.detail}`,
+        `Could not push ${head} to ${promotion.remote}${failure ? `: ${failure}` : ""}`,
       );
-    }
-    const remoteCommit = fetched.commit;
-    const baseline =
-      session.remoteRecoveryBaseline ?? session.targetCommitBeforeIntegration;
-    if (!baseline)
-      throw new Error("Session is missing target baseline metadata");
-    const advanced = await run(
-      "git",
-      ["merge-base", "--is-ancestor", baseline, remoteCommit],
-      { cwd: repository.path },
-    );
-    if (advanced.code !== 0) {
-      throw new Error(
-        `Remote ${promotion.remote}/${head} history was replaced: ${remoteCommit} is not descended from the locked baseline ${baseline}. Refusing recovery because force-pushed or rewritten history requires manual inspection; no force push was attempted. ${remoteTipSource(promotion.remote, head)}`,
-      );
-    }
-    const remoteAlreadyIncluded = await run(
-      "git",
-      ["merge-base", "--is-ancestor", remoteCommit, headCommit],
-      { cwd: repository.path },
-    );
-    if (remoteAlreadyIncluded.code === 0) {
-      throw new Error(
-        `Could not push ${head} to ${promotion.remote}; the remote target did not advance beyond the validated head${detail ? `: ${detail}` : ""}`,
-      );
-    }
-    const remotelySatisfied = await run(
-      "git",
-      ["merge-base", "--is-ancestor", headCommit, remoteCommit],
-      { cwd: repository.path },
-    );
-    if (remotelySatisfied.code === 0) {
-      headCommit = remoteCommit;
-      break;
-    }
-    await recoverSharedTarget(remoteCommit);
-    headCommit = session.remoteReplayCommit ?? session.promotedCommit!;
   }
 
   const existing = await checked(
@@ -281,6 +237,138 @@ export async function promoteByPullRequest(
   }
   if (!url) throw new Error("GitHub did not return a pull request URL");
   return url;
+}
+
+/**
+ * Pushes a validated commit to the shared target, replaying and revalidating
+ * it when the target moved. After the first rejection this delivery takes the
+ * target's turn, so competing deliveries wait for it instead of moving the
+ * target during every validation (BYT-552).
+ */
+async function pushSharedTarget(input: {
+  repository: RepositoryConfig;
+  session: Session;
+  remote: string;
+  branch: string;
+  remoteBase: string;
+  headCommit: string;
+  recovery: SharedTargetRecovery;
+}): Promise<void> {
+  const { repository, session, remote, branch, remoteBase, recovery } = input;
+  let headCommit = input.headCommit;
+  const turn = new TargetTurn({
+    cwd: repository.path,
+    remote,
+    branch,
+    sessionId: session.id,
+    knownCommit: remoteBase,
+    waitMs: recovery.turnWaitMs,
+  });
+  try {
+    for (let replays = 0; ; replays += 1) {
+      await assertDeliversOnlyOwnWork({
+        cwd: repository.path,
+        session,
+        tip: headCommit,
+        onTarget: [
+          remoteBase,
+          session.targetCommitBeforeIntegration,
+          session.remoteRecoveryCommit,
+          session.remoteRecoveryBaseline,
+        ],
+        action: `push to ${remote}/${branch}`,
+      });
+      await turn.waitForOthers();
+      const rejection = await pushCommit(
+        repository.path,
+        remote,
+        branch,
+        headCommit,
+      );
+      if (rejection === undefined) return;
+      const moved = () =>
+        movedRemoteTarget(
+          repository,
+          session,
+          remote,
+          branch,
+          headCommit,
+          rejection,
+        );
+      if (!(await moved())) return;
+      if (replays >= MAX_REMOTE_REPLAYS)
+        throw new Error(
+          `Remote ${remote}/${branch} kept moving after ${MAX_REMOTE_REPLAYS} validated recovery attempts; refusing further automatic retries in this run. The validated work is kept: run seshx resume to catch up with the newest ${remote}/${branch}, revalidate and push again${rejection ? `. Last push: ${rejection}` : ""}`,
+        );
+      await turn.claim();
+      // Another delivery may have landed while this one waited for its turn.
+      const latest = await moved();
+      if (!latest) return;
+      await turn.during(() => recovery.replay(latest));
+      headCommit = session.remoteReplayCommit ?? session.promotedCommit!;
+    }
+  } finally {
+    await turn.release();
+  }
+}
+
+/**
+ * The remote target's tip after a rejected push, or undefined when it already
+ * contains `headCommit`. Throws when the rejection has another cause than the
+ * target moving forward.
+ */
+async function movedRemoteTarget(
+  repository: RepositoryConfig,
+  session: Session,
+  remote: string,
+  branch: string,
+  headCommit: string,
+  rejection: string,
+): Promise<string | undefined> {
+  const fetched = await fetchRemoteBranchTip(repository.path, remote, branch);
+  if (!fetched.ok) {
+    throw new Error(
+      `Could not fetch moved remote target ${remote}/${branch}: ${fetched.detail}`,
+    );
+  }
+  const remoteCommit = fetched.commit;
+  const baseline =
+    session.remoteRecoveryBaseline ?? session.targetCommitBeforeIntegration;
+  if (!baseline) throw new Error("Session is missing target baseline metadata");
+  const contains = async (ancestor: string, commit: string) =>
+    (
+      await run("git", ["merge-base", "--is-ancestor", ancestor, commit], {
+        cwd: repository.path,
+      })
+    ).code === 0;
+  if (!(await contains(baseline, remoteCommit))) {
+    throw new Error(
+      `Remote ${remote}/${branch} history was replaced: ${remoteCommit} is not descended from the locked baseline ${baseline}. Refusing recovery because force-pushed or rewritten history requires manual inspection; no force push was attempted. ${remoteTipSource(remote, branch)}`,
+    );
+  }
+  if (await contains(remoteCommit, headCommit)) {
+    throw new Error(
+      `Could not push ${branch} to ${remote}; the remote target did not advance beyond the validated head${rejection ? `: ${rejection}` : ""}`,
+    );
+  }
+  return (await contains(headCommit, remoteCommit)) ? undefined : remoteCommit;
+}
+
+/** A normal, never forced push. Returns git's message when it was refused. */
+async function pushCommit(
+  cwd: string,
+  remote: string,
+  branch: string,
+  commit: string,
+): Promise<string | undefined> {
+  const pushed = await run(
+    "git",
+    ["push", remote, `${commit}:refs/heads/${branch}`],
+    { cwd },
+  );
+  return pushed.code === 0
+    ? undefined
+    : (pushed.stderr || pushed.stdout).trim();
 }
 
 async function checked(

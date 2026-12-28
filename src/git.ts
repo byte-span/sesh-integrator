@@ -362,6 +362,15 @@ export async function fetchRemoteBranchTip(
   remote: string,
   branch: string,
 ): Promise<RemoteBranchTip> {
+  return await fetchRemoteRefTip(cwd, remote, `refs/heads/${branch}`);
+}
+
+/** {@link fetchRemoteBranchTip} for any full remote ref name. */
+export async function fetchRemoteRefTip(
+  cwd: string,
+  remote: string,
+  remoteRef: string,
+): Promise<RemoteBranchTip> {
   remoteTipFetches += 1;
   const ref = `refs/sesh-integrator/fetched/${process.pid}-${Date.now()}-${remoteTipFetches}`;
   try {
@@ -372,7 +381,7 @@ export async function fetchRemoteBranchTip(
         "--no-tags",
         "--no-write-fetch-head",
         remote,
-        `+refs/heads/${branch}:${ref}`,
+        `+${remoteRef}:${ref}`,
       ],
       { cwd },
     );

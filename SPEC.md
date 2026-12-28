@@ -314,7 +314,13 @@ For shared-target promotion only, a rejected non-force push may recover when
 the fetched remote target is provably descended from the session's recorded
 target baseline. Merge that exact fetched commit into the validated integration
 branch, preserve conflicts for current-session resolution, run full integration
-validation again, and retry the non-force push at most three times. Only after
+validation again, and retry the non-force push at most three times per run. A
+later resume gets three new attempts, starting from the newest fetched target.
+After its first rejected push, a delivery takes the target's turn on the
+append-only remote ref `refs/sesh-integrator/turns/<target>`; other deliveries
+wait for it before pushing, for at most `lockWaitSeconds` per run. A turn is
+renewed while its holder works, expires when renewal stops, is never forced or
+deleted, and is best effort: without it, delivery continues unordered. Only after
 the push succeeds, atomically advance the local target to the replay and run
 post-integration checks. Before replaying, move the local target back from the
 session's rejected, unpushed promotion to the commit the remote already holds,

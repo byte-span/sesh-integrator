@@ -161,10 +161,10 @@ async function createMovingGit(
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const args = process.argv.slice(2);
-if (args[0] === "push" && args.some((arg) => arg.includes("refs/heads/dev"))) {
+const countPath = process.env.FAKE_MOVING_COUNT;
+const count = Number(fs.existsSync(countPath) ? fs.readFileSync(countPath, "utf8") : "0") + 1;
+if (args[0] === "push" && args.some((arg) => arg.includes("refs/heads/dev")) && count <= Number(process.env.FAKE_MOVING_LIMIT ?? Infinity)) {
   const writer = process.env.FAKE_MOVING_WRITER;
-  const countPath = process.env.FAKE_MOVING_COUNT;
-  const count = Number(fs.existsSync(countPath) ? fs.readFileSync(countPath, "utf8") : "0") + 1;
   fs.writeFileSync(countPath, String(count));
   spawnSync(${JSON.stringify(realGitPath())}, ["fetch", "origin", "dev"], { cwd: writer });
   const synced = spawnSync(${JSON.stringify(realGitPath())}, ["merge", "--ff-only", "FETCH_HEAD"], { cwd: writer, stdio: "inherit" });
