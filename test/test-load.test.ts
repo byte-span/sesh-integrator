@@ -10,6 +10,7 @@ import {
 } from "../src/test-rerun.js";
 import {
   measureMachineLoad,
+  parseVmStat,
   resolveTestWorkers,
   testWorkersVariable,
   type MachineLoad,
@@ -66,6 +67,20 @@ describe("adaptive test worker count", () => {
     });
     expect(budget.maxWorkers).toBe(4);
     expect(budget.source).toContain("lowered from 15 by free memory");
+  });
+
+  it("counts memory macOS reclaims on demand as free", () => {
+    // 16 KB pages: 1.5 GB free, 6 GB inactive, 0.5 GB speculative.
+    const output = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                                    98304.",
+      "Pages active:                                 350010.",
+      "Pages inactive:                               393216.",
+      "Pages speculative:                             32768.",
+      "Pages purgeable:                                2391.",
+    ].join("\n");
+    expect(parseVmStat(output)).toBe(8 * gb);
+    expect(parseVmStat("Pages free: 1.")).toBeUndefined();
   });
 
   it("shares the CPUs with other running queue commands", async () => {

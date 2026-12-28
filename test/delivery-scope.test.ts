@@ -4,7 +4,7 @@
 // along in another session's delivery (the BYT-311 / BYT-313 sequence).
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { assertDeliversOnlyOwnWork } from "../src/delivery-scope.js";
 import type { Session } from "../src/types.js";
 import {
@@ -19,6 +19,9 @@ import {
   updateConfig,
   type Fixture,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(2);
 
 afterEach(removeTemporaryRoots);
 

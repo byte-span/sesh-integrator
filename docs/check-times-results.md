@@ -48,6 +48,26 @@ side (about 80 s), and integration does the same plus the build (about 85 s):
 under 3 minutes in all, against about 7 before. Integration still reuses source
 results when the merged tree is the validated tree.
 
+## macOS (BYT-519)
+
+On the 10-CPU macOS worker `mac-w-dly-111`, sesh-integrator's `test` check
+took 1374 s and source validation 1524 s (BYT-511, 2026-12-27). Two causes:
+
+- Agent workers set `CI=1` on every command, and `CI` picked the full tier, so
+  every delivery ran all 87 test files. Only GitHub Actions does now.
+- macOS `freemem()` counts only never-used memory (about 2 GB of 16), which
+  held every run to the 2-worker floor. Reclaimable memory now counts, giving
+  8 workers on an otherwise quiet machine.
+
+Inside the agent sandbox afterwards, a change touching shared code (core tier)
+took 238 s with 8 workers. The longest file, `handoff-target-recovery`, took
+85 s alone and 225 s under that load, and Vitest runs a file's tests one after
+another. Heavy files now run in parts (`test/test-parts.ts`), about 40 s or
+less alone each, so the run is no longer held up by one file. The core tier
+needs about 890 CPU-seconds in the sandbox, about 90 s spread over 10 CPUs.
+When other validations share the machine (load above the CPU count), workers
+drop to 2 and no split keeps it under 2 minutes.
+
 ## Windows follow-up
 
 Windows starts processes about four times slower than Linux. Worker setup

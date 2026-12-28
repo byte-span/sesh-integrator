@@ -3,7 +3,7 @@
 // Preserved merge conflicts: resolution per harness, resume and later sessions.
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 import { harnesses } from "../src/harness.js";
 import {
   addWorktree,
@@ -17,6 +17,9 @@ import {
   sessions,
   updateConfig,
 } from "./handoff-fixture.js";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(4);
 
 afterEach(removeTemporaryRoots);
 

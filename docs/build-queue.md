@@ -388,7 +388,10 @@ moment, so a new run never pushes running or queued work harder:
   directory, is not counted).
 - **Free CPU:** at most the idle CPU threads (CPUs minus the 1-minute load
   average; a half-second idle sample on Windows, which then keeps a quarter).
-- **Free memory:** one worker per 512 MB free after a 1 GB reserve.
+- **Free memory:** one worker per 512 MB free after a 1 GB reserve. On macOS,
+  free memory includes the inactive and speculative pages `vm_stat` reports,
+  which the system reclaims on demand; never-used pages alone held macOS runs
+  to the floor (BYT-519).
 - **Floor:** never fewer than 2 workers, unless the ceiling itself is lower.
 
 Each run prints the count and why into its output (the validation log), for

@@ -4,7 +4,8 @@
 // The fast tier runs every quick test file plus the slow test files (marked
 // `// @slow-test`) related to the paths a change touches. The core tier adds
 // CORE_SLOW_TESTS for changes to code every scenario shares, or code no test
-// maps to. The full tier runs every test file; CI and `pnpm test:full` use it.
+// maps to. The full tier runs every test file; GitHub Actions and
+// `pnpm test:full` use it.
 // scripts/run-tests.mjs is the command; this module only decides and runs.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -41,6 +42,7 @@ export const CORE_TRIGGERS = [
       "test/shard-weights.json",
       "test/queue-isolation.ts",
       "test/skill-isolation.ts",
+      "test/test-parts.ts",
       "test/test-watchdog.ts",
     ],
   },
@@ -91,7 +93,8 @@ export const CORE_TRIGGERS = [
  * registration, validate, integrate, conflicts, promotion, target recovery,
  * concurrent finishes, reuse across target moves and lightweight tiers) plus
  * the tier selection itself. About 40 s on a 12-CPU Linux worker, against
- * about 190 s for every file (BYT-364).
+ * about 190 s for every file (BYT-364). A file split in parts
+ * (test/test-parts.ts) brings all its parts.
  */
 export const CORE_SLOW_TESTS = [
   "test/handoff.test.ts",
@@ -128,6 +131,7 @@ export const BASE_CANDIDATES = [
 ];
 
 const TEST_FILE = /\.(?:test|spec)\.(?:c|m)?[jt]sx?$/;
+const PART_FILE = /\.part\d+\.test\.ts$/;
 const CODE_FILE = /\.(?:c|m)?[jt]sx?$/;
 const SLOW_MARKER = /^[ \t]*\/\/[ \t]*@slow-test\b/m;
 const COVERS_MARKER = /^[ \t]*\/\/[ \t]*@covers[ \t]+(.+)$/gm;
@@ -193,15 +197,32 @@ export function scanTests(root = REPOSITORY_ROOT) {
       const text = readFileSync(join(root, path), "utf8");
       const related = new Set([path]);
       collectReferences(root, path, text, related, new Set([path]));
-      const name = posix.basename(path).replace(TEST_FILE, "");
-      for (const extension of [".ts", ".mjs"])
-        if (existsSync(join(root, `src/${name}${extension}`)))
-          related.add(`src/${name}${extension}`);
+      // A part file (test/<name>.part<n>.test.ts, see test/test-parts.ts)
+      // relates to what its split file does, and counts as that file.
+      const suite = PART_FILE.test(path)
+        ? path.replace(PART_FILE, ".test.ts")
+        : null;
+      const texts =
+        suite && related.has(suite)
+          ? [text, readFileSync(join(root, suite), "utf8")]
+          : [text];
+      for (const source of suite ? [path, suite] : [path]) {
+        const name = posix
+          .basename(source)
+          .replace(PART_FILE, "")
+          .replace(TEST_FILE, "");
+        for (const extension of [".ts", ".mjs"])
+          if (existsSync(join(root, `src/${name}${extension}`)))
+            related.add(`src/${name}${extension}`);
+      }
       return {
         path,
+        ...(suite ? { partOf: suite } : {}),
         slow: SLOW_MARKER.test(text),
-        covers: [...text.matchAll(COVERS_MARKER)].flatMap((match) =>
-          match[1].trim().split(/\s+/),
+        covers: texts.flatMap((source) =>
+          [...source.matchAll(COVERS_MARKER)].flatMap((match) =>
+            match[1].trim().split(/\s+/),
+          ),
         ),
         related: [...related].sort(),
       };
@@ -225,11 +246,12 @@ function collectReferences(root, fromPath, text, related, visited) {
         const module = resolveModule(root, directory, candidate);
         if (!module) continue;
         related.add(module);
-        // Follow test helpers, such as test/handoff-fixture.ts.
+        // Follow test helpers, such as test/handoff-fixture.ts, and the file
+        // a part file runs.
         if (
           module.startsWith("test/") &&
           CODE_FILE.test(module) &&
-          !TEST_FILE.test(module) &&
+          (!TEST_FILE.test(module) || PART_FILE.test(fromPath)) &&
           !visited.has(module)
         ) {
           visited.add(module);
@@ -298,11 +320,16 @@ export function selectTests(changed, tests, core = CORE_SLOW_TESTS) {
     if (trigger || related.length || needsNothing) continue;
     coreReason ??= `no test is mapped to ${path}`;
   }
-  const slowFiles = new Set(
-    tests.filter((test) => test.slow).map((test) => test.path),
-  );
+  // A core file split in parts brings every part.
   const coreFiles = coreReason
-    ? core.filter((path) => slowFiles.has(path) && !slowCauses.has(path))
+    ? tests
+        .filter(
+          (test) =>
+            test.slow &&
+            (core.includes(test.path) || core.includes(test.partOf)) &&
+            !slowCauses.has(test.path),
+        )
+        .map((test) => test.path)
     : [];
   const slowTotal = tests.filter((test) => test.slow).length;
   return {
@@ -368,9 +395,14 @@ export function changedFiles(root = REPOSITORY_ROOT, env = process.env) {
   return { base: base.ref, paths: [...paths].sort() };
 }
 
+/**
+ * Only GitHub Actions runs the full tier by itself. A bare `CI=1` does not:
+ * agent workers set it for every command they start, only for plain
+ * non-interactive output, and it made every delivery validation run the full
+ * suite (over 20 minutes on macOS, BYT-519).
+ */
 function isCi(env) {
-  const value = (env.CI ?? "").trim().toLowerCase();
-  return value !== "" && value !== "0" && value !== "false";
+  return (env.GITHUB_ACTIONS ?? "").trim().toLowerCase() === "true";
 }
 
 /**
@@ -411,7 +443,7 @@ export function planRun(args, env = process.env, options = {}) {
       vitestArgs: argv.filter((argument) => !OWN_FLAGS.has(argument)),
     };
   if (tier === "full") return full("requested");
-  if (!tier && isCi(env)) return full("CI runs every test");
+  if (!tier && isCi(env)) return full("GitHub Actions runs every test");
   const changes = options.changed
     ? { base: options.base ?? "the given base", paths: options.changed }
     : changedFiles(root, env);

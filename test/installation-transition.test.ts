@@ -14,7 +14,10 @@ import {
 } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect } from "vitest";
+import { testParts } from "./test-parts.js";
+
+const it = testParts(3);
 const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0))
